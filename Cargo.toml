@@ -12,19 +12,24 @@ publish = false
 
 [workspace.dependencies]
 ecad-core = { path = "crates/ecad-core" }
+ecad-front = { path = "crates/ecad-front" }
 ecad-ui = { path = "crates/ecad-ui" }
 
 sevenz-rust2 = { version = "0.25", default-features = false, features = ["bzip2", "ppmd"] }
-rusqlite = { version = "0.43", features = ["bundled", "serialize"] }
+rusqlite = { version = "0.43", features = ["bundled", "serialize", "backup"] }
 quick-xml = "0.42"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "0.8"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
-axum = "0.8"
-tower-http = { version = "0.6", features = ["fs", "compression-gzip"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "fs"] }
+axum = { version = "0.8", features = ["multipart"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "limit"] }
+argon2 = "0.5"
+rand = "0.9"
 leptos = "0.8"
 leptos_axum = "0.8"
 leptos_meta = "0.8"

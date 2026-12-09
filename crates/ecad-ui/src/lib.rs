@@ -9,11 +9,13 @@ use leptos_router::components::{A, Redirect, Route, Router, Routes};
 use leptos_router::path;
 use serde::{Deserialize, Serialize};
 
+mod office;
 mod viewer;
 
 #[cfg(feature = "ssr")]
 pub mod store;
 
+pub use office::{LoginView, OfficeView};
 pub use viewer::PageViewer;
 
 /// Resumen del proyecto abierto, para la cabecera y la lista de páginas.
@@ -74,6 +76,11 @@ pub fn App() -> impl IntoView {
                             project.await.map(|p| view! { <span class="project">{p.name}</span> })
                         })}
                     </Transition>
+                    <nav class="topnav">
+                        <A href="/pagina/1">"Esquemas"</A>
+                        <A href="/oficina">"Oficina"</A>
+                        <A href="/login">"Acceso"</A>
+                    </nav>
                 </header>
                 <nav class="sidebar" aria-label="Páginas">
                     <Transition fallback=|| view! { <p class="muted">"Cargando…"</p> }>
@@ -86,6 +93,8 @@ pub fn App() -> impl IntoView {
                     <Routes fallback=|| view! { <p class="muted pad">"Página no encontrada."</p> }>
                         <Route path=path!("") view=|| view! { <Redirect path="/pagina/1" /> } />
                         <Route path=path!("/pagina/:n") view=PageViewer />
+                        <Route path=path!("/oficina") view=OfficeView />
+                        <Route path=path!("/login") view=LoginView />
                     </Routes>
                 </main>
             </div>

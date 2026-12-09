@@ -19,14 +19,14 @@ revisiones, y el taller puede consultarlas.
 
 ## Tareas
 
-- [ ] Esquema SQLite según [modelo-datos.md](../modelo-datos.md) con migraciones.
-- [ ] Autenticación, roles y protección CSRF.
-- [ ] Subida con límite de tamaño y procesado en segundo plano con indicador de progreso.
-- [ ] Almacenamiento de revisiones por proyecto (el `.epdz` original se conserva).
-- [ ] Registro de eventos inmutable (quién subió, publicó, etc.).
-- [ ] Configuración por fichero (`ecad.toml`): puerto, carpeta de datos, HTTPS.
-- [ ] HTTPS con certificado propio de la empresa o detrás de un proxy.
-- [ ] Copias de seguridad: comando `ecad-server backup`.
+- [x] Esquema SQLite según [modelo-datos.md](../modelo-datos.md) con migraciones.
+- [x] Autenticación, roles y protección CSRF.
+- [x] Subida con límite de tamaño y procesado en segundo plano con indicador de progreso.
+- [x] Almacenamiento de revisiones por proyecto (el `.epdz` original se conserva).
+- [x] Registro de eventos inmutable (quién subió, publicó, etc.).
+- [x] Configuración por fichero (`ecad.toml`): puerto, carpeta de datos, HTTPS.
+- [x] HTTPS con certificado propio de la empresa o detrás de un proxy.
+- [x] Copias de seguridad: comando `ecad-server backup`.
 
 ## Criterios de aceptación
 

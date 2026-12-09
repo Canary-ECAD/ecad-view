@@ -1,0 +1,212 @@
+//! Tests de integración del servidor (criterios de aceptación del sprint 3).
+
+use std::path::PathBuf;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use ecad_server::auth::hash_password;
+use ecad_server::build_api_app;
+use ecad_server::config::Config;
+use ecad_server::db::{Db, Role};
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tower::ServiceExt;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ecad-server-test-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+async fn body_json(resp: axum::response::Response) -> Value {
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn login(app: &Router, nombre: &str, clave: &str) -> (String, String) {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "nombre": nombre, "clave": clave }).to_string(),
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookie = resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let json = body_json(resp).await;
+    let csrf = json["csrf_token"].as_str().unwrap().to_owned();
+    (cookie, csrf)
+}
+
+#[tokio::test]
+async fn office_uploads_publishes_and_workshop_reads_only() {
+    let dir = temp_dir("workflow");
+    let cfg = Config {
+        data_dir: dir.clone(),
+        ..Config::default()
+    };
+    let db = Db::open(&cfg.db_path()).unwrap();
+    db.create_user("ana", Role::Oficina, &hash_password("secreto1").unwrap())
+        .unwrap();
+    db.create_user("luis", Role::Taller, &hash_password("secreto2").unwrap())
+        .unwrap();
+
+    let app = build_api_app(db.clone(), cfg.clone());
+
+    let (ana_cookie, ana_csrf) = login(&app, "ana", "secreto1").await;
+    let (luis_cookie, luis_csrf) = login(&app, "luis", "secreto2").await;
+
+    // Sin token CSRF se rechaza.
+    let no_csrf = Request::builder()
+        .method("POST")
+        .uri("/api/projects")
+        .header(header::COOKIE, &ana_cookie)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"numero":"P1","nombre":"Cuadro"}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(no_csrf).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Oficina crea proyecto.
+    let create_proj = Request::builder()
+        .method("POST")
+        .uri("/api/projects")
+        .header(header::COOKIE, &ana_cookie)
+        .header("x-csrf-token", &ana_csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"numero":"P-100","nombre":"Rectificadora","cliente":"ACME"}"#,
+        ))
+        .unwrap();
+    let resp = app.clone().oneshot(create_proj).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let proj_id = body_json(resp).await["id"].as_i64().unwrap();
+
+    // Oficina sube samples/ejemplo.epdz en multipart.
+    let epdz_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../samples/ejemplo.epdz");
+    let epdz_bytes = std::fs::read(epdz_path).unwrap();
+    let boundary = "----ecadtestboundary";
+    let mut mp = Vec::new();
+    mp.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"notas\"\r\n\r\nInicial\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ejemplo.epdz\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+    );
+    mp.extend_from_slice(&epdz_bytes);
+    mp.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    let upload = Request::builder()
+        .method("POST")
+        .uri(format!("/api/projects/{proj_id}/revisions"))
+        .header(header::COOKIE, &ana_cookie)
+        .header("x-csrf-token", &ana_csrf)
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(mp))
+        .unwrap();
+    let resp = app.clone().oneshot(upload).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::ACCEPTED);
+    let job_id = body_json(resp).await["id"].as_i64().unwrap();
+
+    // Esperar a que termine el procesado en segundo plano.
+    let mut rev_id = None;
+    for _ in 0..100 {
+        let req = Request::builder()
+            .uri(format!("/api/jobs/{job_id}"))
+            .header(header::COOKIE, &ana_cookie)
+            .body(Body::empty())
+            .unwrap();
+        let job = body_json(app.clone().oneshot(req).await.unwrap()).await;
+        if job["estado"] == "completado" {
+            rev_id = job["revision_id"].as_i64();
+            break;
+        }
+        assert_ne!(job["estado"], "error", "job failed: {job}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let rev_id = rev_id.expect("el trabajo no completó a tiempo");
+
+    // Oficina publica la revisión y crea una orden.
+    let publish = Request::builder()
+        .method("POST")
+        .uri(format!("/api/revisions/{rev_id}/publish"))
+        .header(header::COOKIE, &ana_cookie)
+        .header("x-csrf-token", &ana_csrf)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(publish).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let order_req = Request::builder()
+        .method("POST")
+        .uri("/api/orders")
+        .header(header::COOKIE, &ana_cookie)
+        .header("x-csrf-token", &ana_csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "revision_id": rev_id, "espacio_instalacion": "A1" }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(order_req).await.unwrap().status(),
+        StatusCode::CREATED
+    );
+
+    // Taller ve la orden, el SVG de la página 1 y la vista de placa A1.
+    for uri in [
+        "/api/orders".to_owned(),
+        format!("/api/revisions/{rev_id}/pages/1"),
+        format!("/api/revisions/{rev_id}/plates/A1"),
+    ] {
+        let req = Request::builder()
+            .uri(&uri)
+            .header(header::COOKIE, &luis_cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK,
+            "{uri}"
+        );
+    }
+
+    // Taller NO puede crear proyectos ni publicar.
+    let forbidden_proj = Request::builder()
+        .method("POST")
+        .uri("/api/projects")
+        .header(header::COOKIE, &luis_cookie)
+        .header("x-csrf-token", &luis_csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"numero":"P2","nombre":"No"}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(forbidden_proj).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Copia de seguridad en caliente.
+    let backup_path = dir.join("backup.db");
+    db.backup_to(&backup_path).unwrap();
+    let backed = Db::open(&backup_path).unwrap();
+    assert_eq!(backed.list_projects().unwrap().len(), 1);
+    assert_eq!(backed.list_orders(true).unwrap().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,0 +1,41 @@
+# API del servidor (`ecad-server`)
+
+Todas las rutas viven bajo `/api`. La autenticación usa una cookie `HttpOnly`
+(`ecad_session`) emitida en `/api/login`. Todas las peticiones que modifican
+estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
+`X-CSRF-Token` devuelta por `/api/login` o `/api/me`.
+
+## Autenticación y usuarios
+
+| Método | Ruta | Rol mínimo | Descripción |
+| --- | --- | --- | --- |
+| `GET` | `/api/health` | Público | Comprobación de vida (`{"ok": true}`). |
+| `POST` | `/api/login` | Público | Cuerpo `{"nombre","clave"}`. Emite cookie y devuelve `{user, csrf_token}`. |
+| `POST` | `/api/logout` | Autenticado | Cierra la sesión actual y borra la cookie. |
+| `GET` | `/api/me` | Autenticado | Devuelve `{user, csrf_token}`. |
+| `POST` | `/api/users` | `supervisor` | Crea un usuario (`{"nombre","clave","rol"}`). |
+
+## Proyectos, revisiones y artefactos
+
+| Método | Ruta | Rol mínimo | Descripción |
+| --- | --- | --- | --- |
+| `GET` | `/api/projects` | Autenticado | Lista proyectos. |
+| `POST` | `/api/projects` | `oficina` | Crea proyecto (`{"numero","nombre","cliente"}`). |
+| `GET` | `/api/projects/{id}/revisions` | Autenticado | Lista revisiones (`taller` solo ve `publicada`). |
+| `POST` | `/api/projects/{id}/revisions` | `oficina` | Multipart con campo `file` (`.epdz`) y opcional `notas`. Devuelve `202` con `UploadJobRow`. |
+| `GET` | `/api/jobs/{id}` | Autenticado | Estado y progreso (`0..100`) de una subida en segundo plano. |
+| `POST` | `/api/revisions/{id}/publish` | `oficina` | Pasa una revisión a `publicada`. |
+| `POST` | `/api/revisions/{id}/obsolete` | `oficina` | Pasa una revisión a `obsoleta`. |
+| `GET` | `/api/revisions/{id}/project` | Autenticado | `project.json` preprocesado de la revisión. |
+| `GET` | `/api/revisions/{id}/pages/{n}` | Autenticado | SVG saneado de la página `n` (1-indexed). |
+| `GET` | `/api/revisions/{id}/assets/{name}` | Autenticado | Imagen incrustada de una página de esquema. |
+| `GET` | `/api/revisions/{id}/plates/{space}` | Autenticado | SVG frontal 2D generado por `ecad-front`. |
+
+## Órdenes y auditoría
+
+| Método | Ruta | Rol mínimo | Descripción |
+| --- | --- | --- | --- |
+| `GET` | `/api/orders` | Autenticado | Lista órdenes de fabricación (`taller` solo ve las de revisiones publicadas). |
+| `POST` | `/api/orders` | `oficina` | Crea orden (`{"revision_id","espacio_instalacion"}`) sobre una revisión publicada. |
+| `GET` | `/api/orders/{id}` | Autenticado | Detalle de una orden. |
+| `GET` | `/api/events` | `oficina` | Últimos 200 eventos del registro inmutable. |

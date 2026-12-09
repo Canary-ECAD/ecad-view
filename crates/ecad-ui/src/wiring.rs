@@ -451,7 +451,7 @@ pub fn WiringView() -> impl IntoView {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_text(url: &str) -> Result<String, String> {
+pub(crate) async fn fetch_text(url: &str) -> Result<String, String> {
     let window = web_sys::window().ok_or("sin window")?;
     let resp_val = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
         .await
@@ -472,7 +472,7 @@ async fn fetch_text(url: &str) -> Result<String, String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn fetch_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
+pub(crate) async fn fetch_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, String> {
     let window = web_sys::window().ok_or("sin window")?;
     let resp_val = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
         .await
@@ -493,7 +493,11 @@ async fn fetch_json<T: serde::de::DeserializeOwned>(url: &str) -> Result<T, Stri
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn post_json(url: &str, csrf: &str, body: &str) -> Result<serde_json::Value, String> {
+pub(crate) async fn post_json(
+    url: &str,
+    csrf: &str,
+    body: &str,
+) -> Result<serde_json::Value, String> {
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
     let headers = web_sys::Headers::new().map_err(|e| format!("{e:?}"))?;

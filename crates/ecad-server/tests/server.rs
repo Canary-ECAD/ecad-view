@@ -285,6 +285,81 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
     let pref_json = body_json(app.clone().oneshot(get_pref).await.unwrap()).await;
     assert_eq!(pref_json["estado"], "pendiente");
 
+    // Sprint 6: BOM, picking por GTIN, montaje, cortes, taladros y STL.
+    let bom_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/bom"))
+        .header(header::COOKIE, &luis_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let bom = body_json(app.clone().oneshot(bom_req).await.unwrap()).await;
+    let bom_arr = bom.as_array().unwrap();
+    assert!(!bom_arr.is_empty());
+    let with_gtin = bom_arr
+        .iter()
+        .find(|b| b["gtin"].as_str().is_some_and(|s| !s.is_empty()))
+        .expect("debe haber al menos un artículo con GTIN");
+    let gtin = with_gtin["gtin"].as_str().unwrap().to_owned();
+    let expected_pn = with_gtin["part_number"].as_str().unwrap().to_owned();
+
+    let scan = Request::builder()
+        .method("POST")
+        .uri(format!("/api/orders/{order_id}/parts/state"))
+        .header(header::COOKIE, &luis_cookie)
+        .header("x-csrf-token", &luis_csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "gtin": gtin, "estado": "hecho" }).to_string(),
+        ))
+        .unwrap();
+    let scan_resp = app.clone().oneshot(scan).await.unwrap();
+    assert_eq!(scan_resp.status(), StatusCode::OK);
+    assert_eq!(body_json(scan_resp).await["pieza_clave"], expected_pn);
+
+    let drill_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/drilling/all"))
+        .header(header::COOKIE, &luis_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let drill_resp = app.clone().oneshot(drill_req).await.unwrap();
+    assert_eq!(drill_resp.status(), StatusCode::OK);
+    let drill_svg = String::from_utf8(
+        drill_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(drill_svg.contains("data-hole="));
+
+    let stl_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/stl"))
+        .header(header::COOKIE, &luis_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let stl_resp = app.clone().oneshot(stl_req).await.unwrap();
+    assert_eq!(stl_resp.status(), StatusCode::OK);
+    let stl_bytes = stl_resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(ecad_core::stl::read_stl(&stl_bytes).is_some());
+
+    for uri in [
+        format!("/api/orders/{order_id}/mounting"),
+        format!("/api/orders/{order_id}/cuts"),
+        format!("/api/orders/{order_id}/parts/labels.csv"),
+    ] {
+        let req = Request::builder()
+            .uri(&uri)
+            .header(header::COOKIE, &luis_cookie)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::OK
+        );
+    }
+
     // Taller NO puede crear proyectos ni publicar.
     let forbidden_proj = Request::builder()
         .method("POST")

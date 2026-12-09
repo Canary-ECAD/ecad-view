@@ -9,6 +9,7 @@ use leptos_router::components::{A, Redirect, Route, Router, Routes};
 use leptos_router::path;
 use serde::{Deserialize, Serialize};
 
+mod montaje;
 mod office;
 mod viewer;
 mod wiring;
@@ -16,6 +17,7 @@ mod wiring;
 #[cfg(feature = "ssr")]
 pub mod store;
 
+pub use montaje::MontajeView;
 pub use office::{LoginView, OfficeView};
 pub use viewer::PageViewer;
 pub use wiring::{OrdersView, WiringView};
@@ -98,6 +100,7 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("/pagina/:n") view=PageViewer />
                         <Route path=path!("/ordenes") view=OrdersView />
                         <Route path=path!("/orden/:id") view=WiringView />
+                        <Route path=path!("/orden/:id/montaje") view=MontajeView />
                         <Route path=path!("/oficina") view=OfficeView />
                         <Route path=path!("/login") view=LoginView />
                     </Routes>

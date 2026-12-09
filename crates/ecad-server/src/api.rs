@@ -18,7 +18,7 @@ use crate::auth::{
     random_token, session_cookie_header, verify_password,
 };
 use crate::config::Config;
-use crate::db::{Db, OrderRow, RevisionState, Role, WireEnd, WireState};
+use crate::db::{Db, OrderRow, RevisionRow, RevisionState, Role, WireEnd, WireState};
 use crate::worker;
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +69,13 @@ pub fn router(state: ApiState) -> Router {
         .route("/orders/{id}", get(get_order))
         .route("/orders/{id}/plate", get(order_plate))
         .route("/orders/{id}/wire-paths", get(order_wire_paths))
+        .route("/orders/{id}/bom", get(order_bom))
+        .route("/orders/{id}/mounting", get(order_mounting))
+        .route("/orders/{id}/cuts", get(order_cuts))
+        .route("/orders/{id}/parts/state", post(set_order_part_state))
+        .route("/orders/{id}/parts/labels.csv", get(order_part_labels_csv))
+        .route("/orders/{id}/drilling/{plate}", get(order_drilling))
+        .route("/orders/{id}/stl", get(order_stl))
         .route("/orders/{id}/wires", get(order_wires))
         .route("/orders/{id}/wires/state", post(set_order_wire_state))
         .route("/orders/{id}/wires/labels.csv", get(order_labels_csv))
@@ -804,6 +811,270 @@ async fn order_wire_paths(
         Ok(bytes) => ([(CONTENT_TYPE, "application/json")], bytes).into_response(),
         Err(_) => ([(CONTENT_TYPE, "application/json")], b"{}".to_vec()).into_response(),
     }
+}
+
+async fn authorize_order(
+    state: &ApiState,
+    auth: &AuthUser,
+    order_id: i64,
+) -> Result<(OrderRow, RevisionRow), (StatusCode, String)> {
+    let Ok(Some(order)) = state.db.get_order(order_id) else {
+        return Err((StatusCode::NOT_FOUND, "orden no encontrada".into()));
+    };
+    let Ok(Some(rev)) = state.db.get_revision(order.revision_id) else {
+        return Err((StatusCode::NOT_FOUND, "revisión no encontrada".into()));
+    };
+    if !auth.user.rol.can_manage_projects() && rev.estado != RevisionState::Publicada {
+        return Err((StatusCode::FORBIDDEN, "revisión no publicada".into()));
+    }
+    Ok((order, rev))
+}
+
+async fn order_bom(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("bom.json");
+    let bytes = tokio::fs::read(&path)
+        .await
+        .unwrap_or_else(|_| b"[]".to_vec());
+    let mut items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let states = state.db.list_part_states(order.id).unwrap_or_default();
+    let state_map: HashMap<String, WireState> = states
+        .into_iter()
+        .map(|s| (s.pieza_clave, s.estado))
+        .collect();
+    for item in &mut items {
+        if let Some(pn) = item["part_number"].as_str() {
+            let st = state_map.get(pn).copied().unwrap_or(WireState::Pendiente);
+            item["estado"] = serde_json::json!(st);
+        }
+    }
+    axum::Json(items).into_response()
+}
+
+async fn order_mounting(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("mounting.json");
+    let bytes = tokio::fs::read(&path)
+        .await
+        .unwrap_or_else(|_| b"[]".to_vec());
+    let mut items: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let states = state.db.list_part_states(order.id).unwrap_or_default();
+    let state_map: HashMap<String, WireState> = states
+        .into_iter()
+        .map(|s| (s.pieza_clave, s.estado))
+        .collect();
+    for item in &mut items {
+        if let Some(des) = item["designation"].as_str() {
+            let st = state_map.get(des).copied().unwrap_or(WireState::Pendiente);
+            item["estado"] = serde_json::json!(st);
+        }
+    }
+    axum::Json(items).into_response()
+}
+
+async fn order_cuts(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("cuts.json");
+    let bytes = tokio::fs::read(&path)
+        .await
+        .unwrap_or_else(|_| b"[]".to_vec());
+    ([(CONTENT_TYPE, "application/json")], bytes).into_response()
+}
+
+#[derive(Deserialize)]
+struct SetPartStateReq {
+    pieza_clave: Option<String>,
+    gtin: Option<String>,
+    estado: WireState,
+}
+
+async fn set_order_part_state(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+    axum::Json(req): axum::Json<SetPartStateReq>,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let mut key = req.pieza_clave.unwrap_or_default();
+    if key.is_empty()
+        && let Some(gtin) = req.gtin.as_deref()
+    {
+        let bom_path = state
+            .config
+            .cache_dir()
+            .join(format!("rev_{}", order.revision_id))
+            .join("bom.json");
+        if let Ok(bytes) = tokio::fs::read(&bom_path).await
+            && let Ok(items) = serde_json::from_slice::<Vec<serde_json::Value>>(&bytes)
+            && let Some(found) = items.iter().find(|i| i["gtin"].as_str() == Some(gtin))
+            && let Some(pn) = found["part_number"].as_str()
+        {
+            key = pn.to_owned();
+        }
+    }
+    if key.is_empty() {
+        return json_err(StatusCode::NOT_FOUND, "pieza o GTIN no encontrado");
+    }
+    match state.db.set_part_state(id, &key, req.estado, auth.user.id) {
+        Ok(row) => axum::Json(row).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn order_drilling(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath((id, plate)): UrlPath<(i64, String)>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let safe = worker::sanitize_slug(&plate);
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("drilling")
+        .join(format!("{safe}.svg"));
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(CONTENT_TYPE, "image/svg+xml; charset=utf-8")], bytes).into_response(),
+        Err(_) => json_err(StatusCode::NOT_FOUND, "plano de mecanizado no encontrado"),
+    }
+}
+
+async fn order_stl(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, rev) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let epdz_path = state.config.revisions_dir().join(&rev.fichero_epdz);
+    let space_target = order.espacio_instalacion.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        let epdz = ecad_core::Epdz::open(&epdz_path).map_err(|e| e.to_string())?;
+        let project = epdz.project();
+        let space = project
+            .installation_spaces
+            .iter()
+            .find(|s| {
+                s.code.as_deref() == Some(space_target.as_str())
+                    || s.name == space_target
+                    || worker::sanitize_slug(s.code.as_deref().unwrap_or(&s.name))
+                        == worker::sanitize_slug(&space_target)
+            })
+            .ok_or_else(|| "espacio de instalación no encontrado".to_owned())?;
+        let file = space
+            .file
+            .as_deref()
+            .ok_or_else(|| "espacio sin modelo E3D".to_owned())?;
+        let scene = epdz.scene(file).map_err(|e| e.to_string())?;
+        let parts = scene.parts.iter().filter(|p| p.kind().is_physical());
+        let (stl, _) = ecad_core::stl::to_stl(&scene, parts);
+        Ok(stl)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(stl)) => {
+            let disp = format!(
+                "attachment; filename=\"{}.stl\"",
+                worker::sanitize_slug(&order.espacio_instalacion)
+            );
+            (
+                [
+                    (CONTENT_TYPE, "model/stl".to_owned()),
+                    (CONTENT_DISPOSITION, disp),
+                ],
+                stl,
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::NOT_FOUND, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn order_part_labels_csv(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("devices.json");
+    let bytes = tokio::fs::read(&path)
+        .await
+        .unwrap_or_else(|_| b"[]".to_vec());
+    let devs: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let mut csv = String::from("designacion;articulo\n");
+    for d in devs {
+        use std::fmt::Write;
+        let _ = writeln!(
+            csv,
+            "{};{}",
+            csv_cell(d["designation"].as_str().unwrap_or("")),
+            csv_cell(d["part_number"].as_str().unwrap_or("")),
+        );
+    }
+    let disp = format!("attachment; filename=\"etiquetas-piezas-{}.csv\"", order.id);
+    (
+        [
+            (CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (CONTENT_DISPOSITION, disp),
+        ],
+        csv,
+    )
+        .into_response()
 }
 
 async fn get_pref(

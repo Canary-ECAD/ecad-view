@@ -92,7 +92,8 @@ fn process_sync(db: &Db, config: &Config, input: &UploadJobInput) -> Result<i64,
     db.update_upload_job(input.job_id, "procesando", 75, None, Some(rev.id))
         .map_err(|e| e.to_string())?;
 
-    // Índice de dispositivos y metadatos para enriquecer las vistas de placa.
+    // Índice de dispositivos y metadatos para enriquecer las vistas de placa,
+    // además de BOM, lista de montaje, cortes y plano de mecanizado desde AML.
     let mut part_meta: HashMap<String, PartMeta> = HashMap::new();
     if let Ok(Some(aml)) = epdz.aml() {
         for (k, idx) in aml.by_key() {
@@ -105,6 +106,7 @@ fn process_sync(db: &Db, config: &Config, input: &UploadJobInput) -> Result<i64,
                 },
             );
         }
+        write_aml_manufacturing(&rev_cache, &aml);
     }
 
     let mut devices = Vec::new();
@@ -182,6 +184,179 @@ struct DeviceEntry {
     oid: Option<String>,
     svg_id: Option<String>,
     pages: Vec<i64>,
+}
+
+#[derive(Serialize)]
+struct BomItem {
+    part_number: String,
+    manufacturer: Option<String>,
+    description: Option<String>,
+    gtin: Option<String>,
+    datasheet: Option<String>,
+    quantity: usize,
+}
+
+#[derive(Serialize)]
+struct MountingItem {
+    designation: String,
+    plate: String,
+    role: Option<String>,
+    part_number: Option<String>,
+    x: f64,
+    y: f64,
+    z: f64,
+}
+
+#[derive(Serialize)]
+struct CutItem {
+    designation: String,
+    plate: Option<String>,
+    role: String,
+    part_number: Option<String>,
+    length: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+}
+
+fn write_aml_manufacturing(rev_cache: &std::path::Path, aml: &ecad_core::aml::Aml) {
+    use std::collections::BTreeMap;
+
+    let mut bom_map: BTreeMap<String, BomItem> = BTreeMap::new();
+    let mut mounting: Vec<MountingItem> = Vec::new();
+    let mut cuts: Vec<CutItem> = Vec::new();
+    let mut holes_by_plate: BTreeMap<String, Vec<(String, f64, f64, String)>> = BTreeMap::new();
+
+    for (idx, el) in aml.elements.iter().enumerate() {
+        if let Some(pn) = &el.part_number {
+            let art = el.article.as_deref().and_then(|k| aml.articles.get(k));
+            let entry = bom_map.entry(pn.clone()).or_insert_with(|| BomItem {
+                part_number: pn.clone(),
+                manufacturer: art.and_then(|a| a.manufacturer.clone()),
+                description: art
+                    .and_then(|a| a.description.as_ref())
+                    .and_then(|m| m.values().next().cloned()),
+                gtin: art.and_then(|a| a.gtin.clone()),
+                datasheet: art.and_then(|a| a.links.first().map(|l| l.url.clone())),
+                quantity: 0,
+            });
+            entry.quantity += 1;
+        }
+
+        let plate_name = aml.plate_of(idx).map(|pi| aml.elements[pi].name.clone());
+        if let (Some(plate), Some(frame)) = (&plate_name, &el.frame) {
+            mounting.push(MountingItem {
+                designation: el.name.clone(),
+                plate: plate.clone(),
+                role: el.role.clone(),
+                part_number: el.part_number.clone(),
+                x: frame.x,
+                y: frame.y,
+                z: frame.z,
+            });
+        }
+
+        if let Some(role) = &el.role
+            && (role == "Wire duct" || role == "Mounting rail")
+        {
+            cuts.push(CutItem {
+                designation: el.name.clone(),
+                plate: plate_name.clone(),
+                role: role.clone(),
+                part_number: el.part_number.clone(),
+                length: el.dimensions.length,
+                width: el.dimensions.width,
+                height: el.dimensions.height,
+            });
+        }
+
+        if let Some(role) = &el.role
+            && (role == "Drill hole" || role == "Threaded hole")
+        {
+            let plate = plate_name.unwrap_or_else(|| "sin_placa".into());
+            let (x, y) = el.frame.as_ref().map_or((0.0, 0.0), |f| (f.x, f.y));
+            let label = el
+                .dimensions
+                .thread
+                .clone()
+                .or_else(|| el.dimensions.diameter.map(|d| format!("Ø{d:.1}")))
+                .unwrap_or_else(|| role.clone());
+            let r = el.dimensions.diameter.unwrap_or(5.0) * 0.5;
+            holes_by_plate.entry(plate).or_default().push((
+                el.name.clone(),
+                x,
+                y,
+                format!("{label}|{r:.2}"),
+            ));
+        }
+    }
+
+    // Ordenar lista de montaje por placa, luego Y (carril) y X (izquierda a derecha).
+    mounting.sort_by(|a, b| {
+        a.plate
+            .cmp(&b.plate)
+            .then_with(|| a.y.total_cmp(&b.y))
+            .then_with(|| a.x.total_cmp(&b.x))
+    });
+
+    let bom: Vec<BomItem> = bom_map.into_values().collect();
+    if let Ok(b) = serde_json::to_vec(&bom) {
+        let _ = std::fs::write(rev_cache.join("bom.json"), b);
+    }
+    if let Ok(b) = serde_json::to_vec(&mounting) {
+        let _ = std::fs::write(rev_cache.join("mounting.json"), b);
+    }
+    if let Ok(b) = serde_json::to_vec(&cuts) {
+        let _ = std::fs::write(rev_cache.join("cuts.json"), b);
+    }
+
+    let drill_dir = rev_cache.join("drilling");
+    let _ = std::fs::create_dir_all(&drill_dir);
+    let mut all_holes = Vec::new();
+    for (plate, holes) in &holes_by_plate {
+        all_holes.extend(holes.iter().cloned());
+        let svg = render_drilling_svg(plate, holes);
+        let _ = std::fs::write(drill_dir.join(format!("{}.svg", sanitize_slug(plate))), svg);
+    }
+    let _ = std::fs::write(
+        drill_dir.join("all.svg"),
+        render_drilling_svg("Todas las placas", &all_holes),
+    );
+}
+
+fn render_drilling_svg(title: &str, holes: &[(String, f64, f64, String)]) -> String {
+    use std::fmt::Write;
+    if holes.is_empty() {
+        return r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"></svg>"#.into();
+    }
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    let (mut max_x, mut max_y) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for (_, x, y, _) in holes {
+        min_x = min_x.min(*x);
+        min_y = min_y.min(-*y);
+        max_x = max_x.max(*x);
+        max_y = max_y.max(-*y);
+    }
+    let vx = min_x - 20.0;
+    let vy = min_y - 20.0;
+    let vw = (max_x - min_x + 40.0).max(40.0);
+    let vh = (max_y - min_y + 40.0).max(40.0);
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vx:.1} {vy:.1} {vw:.1} {vh:.1}" width="{vw:.1}mm" height="{vh:.1}mm">"#,
+    );
+    let _ = write!(svg, "<title>{title}</title>");
+    for (name, x, y, meta) in holes {
+        let (label, r_str) = meta.split_once('|').unwrap_or((meta.as_str(), "2.5"));
+        let r: f64 = r_str.parse().unwrap_or(2.5);
+        let sy = -*y;
+        let _ = write!(
+            svg,
+            r##"<g data-hole="{name}"><circle cx="{x:.1}" cy="{sy:.1}" r="{r:.1}" fill="none" stroke="#b91c1c" stroke-width="0.6"/><text x="{:.1}" y="{:.1}" font-size="4" fill="#0f172a">{label} ({x:.0},{y:.0})</text></g>"##,
+            x + r + 1.0,
+            sy
+        );
+    }
+    svg.push_str("</svg>");
+    svg
 }
 
 pub fn sanitize_slug(raw: &str) -> String {

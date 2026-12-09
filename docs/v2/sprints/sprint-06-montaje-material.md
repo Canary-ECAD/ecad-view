@@ -19,12 +19,12 @@ y montar las piezas.
 
 ## Tareas
 
-- [ ] Agrupar el material por artículo y por espacio de instalación.
-- [ ] Integrar la lectura de códigos de barras (teclado USB y cámara con
+- [x] Agrupar el material por artículo y por espacio de instalación.
+- [x] Integrar la lectura de códigos de barras (teclado USB y cámara con
       `BarcodeDetector` donde exista).
-- [ ] Calcular el orden de montaje (por carril, de izquierda a derecha).
-- [ ] Generar el plano de mecanizado en SVG con cotas.
-- [ ] Botón de descarga STL.
+- [x] Calcular el orden de montaje (por carril, de izquierda a derecha).
+- [x] Generar el plano de mecanizado en SVG con cotas.
+- [x] Botón de descarga STL.
 
 ## Criterios de aceptación
 

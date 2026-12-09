@@ -41,6 +41,13 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `GET` | `/api/orders/{id}` | Autenticado | Detalle de una orden. |
 | `GET` | `/api/orders/{id}/plate` | Autenticado | SVG frontal 2D de la placa correspondiente a la orden. |
 | `GET` | `/api/orders/{id}/wire-paths` | Autenticado | Recorridos 2D proyectados por clave de conexión. |
+| `GET` | `/api/orders/{id}/bom` | Autenticado | Lista de material agrupada (picking) con estado. |
+| `GET` | `/api/orders/{id}/mounting` | Autenticado | Lista de montaje ordenada por placa, carril y X. |
+| `GET` | `/api/orders/{id}/cuts` | Autenticado | Lista de corte de carriles DIN y canaletas. |
+| `POST` | `/api/orders/{id}/parts/state` | Autenticado | Marca estado de pieza por `pieza_clave` o `gtin`. |
+| `GET` | `/api/orders/{id}/parts/labels.csv` | Autenticado | Etiquetas de dispositivos y bornes en CSV. |
+| `GET` | `/api/orders/{id}/drilling/{plate}` | Autenticado | Plano de mecanizado en SVG (`all` o placa concreta). |
+| `GET` | `/api/orders/{id}/stl` | Autenticado | Descarga el STL binario del espacio de instalación. |
 | `GET` | `/api/orders/{id}/wires` | Autenticado | Lista de conexiones con estado de `origen` y `destino`. |
 | `POST` | `/api/orders/{id}/wires/state` | Autenticado | Actualiza estado (`conexion_clave`, `extremo`, `estado`), registra evento y emite SSE. |
 | `GET` | `/api/orders/{id}/wires/labels.csv` | Autenticado | Exporta etiquetas de cable en CSV (`;`). |

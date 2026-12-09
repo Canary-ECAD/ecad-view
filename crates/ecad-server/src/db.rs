@@ -198,6 +198,15 @@ pub struct WireEndStateRow {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PartStateRow {
+    pub orden_id: i64,
+    pub pieza_clave: String,
+    pub estado: WireState,
+    pub usuario_id: i64,
+    pub cuando: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct EventRow {
     pub id: i64,
     pub orden_id: Option<i64>,
@@ -929,6 +938,58 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn set_part_state(
+        &self,
+        orden_id: i64,
+        pieza_clave: &str,
+        estado: WireState,
+        usuario_id: i64,
+    ) -> Result<PartStateRow> {
+        let cuando = now_unix();
+        self.lock().execute(
+            "INSERT INTO estado_pieza (orden_id, pieza_clave, estado, usuario_id, cuando)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(orden_id, pieza_clave) DO UPDATE SET
+               estado = excluded.estado,
+               usuario_id = excluded.usuario_id,
+               cuando = excluded.cuando",
+            params![orden_id, pieza_clave, estado.as_str(), usuario_id, cuando],
+        )?;
+        self.log_event(
+            Some(orden_id),
+            Some(usuario_id),
+            "pieza.estado",
+            &serde_json::json!({ "pieza_clave": pieza_clave, "estado": estado.as_str() }),
+        )?;
+        Ok(PartStateRow {
+            orden_id,
+            pieza_clave: pieza_clave.to_owned(),
+            estado,
+            usuario_id,
+            cuando,
+        })
+    }
+
+    pub fn list_part_states(&self, orden_id: i64) -> Result<Vec<PartStateRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT orden_id, pieza_clave, estado, usuario_id, cuando
+             FROM estado_pieza WHERE orden_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![orden_id], |r| {
+            let est_s: String = r.get(2)?;
+            Ok(PartStateRow {
+                orden_id: r.get(0)?,
+                pieza_clave: r.get(1)?,
+                estado: WireState::parse(&est_s).unwrap_or(WireState::Pendiente),
+                usuario_id: r.get(3)?,
+                cuando: r.get(4)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
     }
 }

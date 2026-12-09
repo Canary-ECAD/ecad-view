@@ -19,12 +19,12 @@ trabajo hecho.
 
 ## Tareas
 
-- [ ] Definir claves estables para conexiones y piezas entre revisiones;
+- [x] Definir claves estables para conexiones y piezas entre revisiones;
       probarlas con dos exportaciones reales del mismo proyecto.
-- [ ] Algoritmo de comparación y su presentación.
-- [ ] Migración de estados en una transacción, con evento por cada cambio.
-- [ ] Filtro "solo cambios" en la lista de cableado y en la vista de placa.
-- [ ] Notificar a los usuarios de la orden afectada.
+- [x] Algoritmo de comparación y su presentación.
+- [x] Migración de estados en una transacción, con evento por cada cambio.
+- [x] Filtro "solo cambios" en la lista de cableado y en la vista de placa.
+- [x] Notificar a los usuarios de la orden afectada.
 
 ## Criterios de aceptación
 

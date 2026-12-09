@@ -383,3 +383,129 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn revision_diff_and_migration_preserve_unchanged_work() {
+    let dir = temp_dir("revdiff");
+    let cfg = Config {
+        data_dir: dir.clone(),
+        ..Config::default()
+    };
+    let db = Db::open(&cfg.db_path()).unwrap();
+    let office = db
+        .create_user("ana", Role::Oficina, &hash_password("secreto1").unwrap())
+        .unwrap();
+    let proj = db
+        .create_project("P-2", "Cuadro", "ACME", office.id)
+        .unwrap();
+
+    let rev1 = db
+        .insert_revision(proj.id, "r1.epdz", office.id, "")
+        .unwrap();
+    db.set_revision_state(
+        rev1.id,
+        ecad_server::db::RevisionState::Publicada,
+        office.id,
+    )
+    .unwrap();
+    let rev2 = db
+        .insert_revision(proj.id, "r2.epdz", office.id, "")
+        .unwrap();
+    db.set_revision_state(
+        rev2.id,
+        ecad_server::db::RevisionState::Publicada,
+        office.id,
+    )
+    .unwrap();
+
+    let mk_wire = |n: usize, sec: &str| {
+        serde_json::json!({
+            "source": { "designation": { "full": format!("+A1-K{n}:1") } },
+            "target": { "designation": { "full": format!("+A1-XD1:{n}") } },
+            "cross_section": sec,
+            "color": "BK",
+        })
+    };
+    let p1 = serde_json::json!({
+        "connections": [
+            mk_wire(1, "1.5 mm²"),
+            mk_wire(2, "1.5 mm²"),
+            mk_wire(3, "1.5 mm²"),
+            mk_wire(4, "1.5 mm²"),
+            mk_wire(5, "1.5 mm²"),
+        ]
+    });
+    let p2 = serde_json::json!({
+        "connections": [
+            mk_wire(1, "2.5 mm²"),
+            mk_wire(2, "2.5 mm²"),
+            mk_wire(3, "2.5 mm²"),
+            mk_wire(4, "1.5 mm²"),
+        ]
+    });
+    for (rid, p) in [(rev1.id, p1), (rev2.id, p2)] {
+        let cdir = cfg.cache_dir().join(format!("rev_{rid}"));
+        std::fs::create_dir_all(&cdir).unwrap();
+        std::fs::write(cdir.join("project.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+    }
+
+    let order = db.create_order(rev1.id, "A1", office.id).unwrap();
+    db.set_wire_end_state(
+        order.id,
+        "+A1-K4:1->+A1-XD1:4",
+        ecad_server::db::WireEnd::Origen,
+        ecad_server::db::WireState::Hecho,
+        office.id,
+    )
+    .unwrap();
+    db.set_wire_end_state(
+        order.id,
+        "+A1-K5:1->+A1-XD1:5",
+        ecad_server::db::WireEnd::Origen,
+        ecad_server::db::WireState::Hecho,
+        office.id,
+    )
+    .unwrap();
+
+    let app = build_api_app(db.clone(), cfg.clone());
+    let (cookie, csrf) = login(&app, "ana", "secreto1").await;
+
+    let diff_req = Request::builder()
+        .uri(format!("/api/revisions/{}/diff/{}", rev1.id, rev2.id))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let diff = body_json(app.clone().oneshot(diff_req).await.unwrap()).await;
+    assert_eq!(diff["modified_wires"].as_array().unwrap().len(), 3);
+    assert_eq!(diff["removed_wires"].as_array().unwrap().len(), 1);
+    assert_eq!(diff["added_wires"].as_array().unwrap().len(), 0);
+
+    let apply_req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/orders/{}/apply-revision", order.id))
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "revision_id": rev2.id }).to_string(),
+        ))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(apply_req).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let states = db.list_wire_states(order.id).unwrap();
+    let k4 = states
+        .iter()
+        .find(|s| s.conexion_clave == "+A1-K4:1->+A1-XD1:4")
+        .unwrap();
+    let k5 = states
+        .iter()
+        .find(|s| s.conexion_clave == "+A1-K5:1->+A1-XD1:5")
+        .unwrap();
+    assert_eq!(k4.estado, ecad_server::db::WireState::Hecho);
+    assert_eq!(k5.estado, ecad_server::db::WireState::Desmontar);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

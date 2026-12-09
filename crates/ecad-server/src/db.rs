@@ -330,6 +330,10 @@ CREATE TABLE IF NOT EXISTS preferencia_usuario (
 );
 ";
 
+const MIGRATION_3: &str = "
+ALTER TABLE estado_extremo ADD COLUMN necesita_revision INTEGER NOT NULL DEFAULT 0;
+";
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
@@ -378,6 +382,20 @@ impl Db {
             conn.execute_batch(MIGRATION_2)?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
+                params![now_unix()],
+            )?;
+        }
+        let applied_3: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 3",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if applied_3.is_none() {
+            conn.execute_batch(MIGRATION_3)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
                 params![now_unix()],
             )?;
         }
@@ -991,5 +1009,61 @@ impl Db {
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)
+    }
+
+    /// Migra una orden a `new_revision_id` en una transacción:
+    /// - Lo no afectado conserva su estado.
+    /// - Lo modificado que estaba hecho/comprobado queda marcado para revisar.
+    /// - Lo eliminado que estaba hecho/comprobado pasa a `desmontar`.
+    pub fn apply_revision_to_order(
+        &self,
+        orden_id: i64,
+        new_revision_id: i64,
+        modified_keys: &[String],
+        removed_keys: &[String],
+        usuario_id: i64,
+    ) -> Result<OrderRow> {
+        let cuando = now_unix();
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+
+        tx.execute(
+            "UPDATE orden SET revision_id = ?1 WHERE id = ?2",
+            params![new_revision_id, orden_id],
+        )?;
+
+        for k in modified_keys {
+            tx.execute(
+                "UPDATE estado_extremo
+                 SET necesita_revision = 1, cuando = ?1
+                 WHERE orden_id = ?2 AND conexion_clave = ?3 AND estado IN ('hecho', 'comprobado')",
+                params![cuando, orden_id, k],
+            )?;
+        }
+        for k in removed_keys {
+            tx.execute(
+                "UPDATE estado_extremo
+                 SET estado = 'desmontar', cuando = ?1
+                 WHERE orden_id = ?2 AND conexion_clave = ?3 AND estado IN ('hecho', 'comprobado')",
+                params![cuando, orden_id, k],
+            )?;
+        }
+
+        let json = serde_json::json!({
+            "new_revision_id": new_revision_id,
+            "modified": modified_keys.len(),
+            "removed": removed_keys.len(),
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO evento (orden_id, usuario_id, tipo, datos_json, cuando)
+             VALUES (?1, ?2, 'orden.revision_aplicada', ?3, ?4)",
+            params![orden_id, usuario_id, json, cuando],
+        )?;
+        tx.commit()?;
+        drop(conn);
+
+        self.get_order(orden_id)?
+            .ok_or_else(|| DbError::Rule("orden no encontrada".into()))
     }
 }

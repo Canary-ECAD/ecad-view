@@ -26,6 +26,7 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `GET` | `/api/jobs/{id}` | Autenticado | Estado y progreso (`0..100`) de una subida en segundo plano. |
 | `POST` | `/api/revisions/{id}/publish` | `oficina` | Pasa una revisión a `publicada`. |
 | `POST` | `/api/revisions/{id}/obsolete` | `oficina` | Pasa una revisión a `obsoleta`. |
+| `GET` | `/api/revisions/{old_id}/diff/{new_id}` | Autenticado | Compara dos revisiones (cables y piezas). |
 | `GET` | `/api/revisions/{id}/project` | Autenticado | `project.json` preprocesado de la revisión. |
 | `GET` | `/api/revisions/{id}/devices` | Autenticado | Índice de dispositivos (`designation`, `part_number`, `e3d_key`, `svg_id`, `page`). |
 | `GET` | `/api/revisions/{id}/pages/{n}` | Autenticado | SVG saneado de la página `n` (1-indexed). |
@@ -39,6 +40,7 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `GET` | `/api/orders` | Autenticado | Lista órdenes de fabricación (`taller` solo ve las de revisiones publicadas). |
 | `POST` | `/api/orders` | `oficina` | Crea orden (`{"revision_id","espacio_instalacion"}`) sobre una revisión publicada. |
 | `GET` | `/api/orders/{id}` | Autenticado | Detalle de una orden. |
+| `POST` | `/api/orders/{id}/apply-revision` | `oficina` | Migra una orden a una nueva revisión publicada sin perder trabajo no afectado. |
 | `GET` | `/api/orders/{id}/plate` | Autenticado | SVG frontal 2D de la placa correspondiente a la orden. |
 | `GET` | `/api/orders/{id}/wire-paths` | Autenticado | Recorridos 2D proyectados por clave de conexión. |
 | `GET` | `/api/orders/{id}/bom` | Autenticado | Lista de material agrupada (picking) con estado. |

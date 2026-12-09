@@ -60,6 +60,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/jobs/{id}", get(get_job))
         .route("/revisions/{id}/publish", post(publish_revision))
         .route("/revisions/{id}/obsolete", post(obsolete_revision))
+        .route("/revisions/{old_id}/diff/{new_id}", get(diff_revisions_ep))
         .route("/revisions/{id}/project", get(revision_project))
         .route("/revisions/{id}/devices", get(revision_devices))
         .route("/revisions/{id}/pages/{n}", get(revision_page))
@@ -67,6 +68,7 @@ pub fn router(state: ApiState) -> Router {
         .route("/revisions/{id}/plates/{space}", get(revision_plate))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order))
+        .route("/orders/{id}/apply-revision", post(apply_revision_to_order))
         .route("/orders/{id}/plate", get(order_plate))
         .route("/orders/{id}/wire-paths", get(order_wire_paths))
         .route("/orders/{id}/bom", get(order_bom))
@@ -1075,6 +1077,94 @@ async fn order_part_labels_csv(
         csv,
     )
         .into_response()
+}
+
+async fn load_rev_json(state: &ApiState, rev_id: i64, file: &str) -> Option<serde_json::Value> {
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{rev_id}"))
+        .join(file);
+    let bytes = tokio::fs::read(&path).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+async fn diff_revisions_ep(
+    State(state): State<ApiState>,
+    _auth: AuthUser,
+    UrlPath((old_id, new_id)): UrlPath<(i64, i64)>,
+) -> Response {
+    let Some(old_p) = load_rev_json(&state, old_id, "project.json").await else {
+        return json_err(StatusCode::NOT_FOUND, "revisión origen no encontrada");
+    };
+    let Some(new_p) = load_rev_json(&state, new_id, "project.json").await else {
+        return json_err(StatusCode::NOT_FOUND, "revisión destino no encontrada");
+    };
+    let old_m = load_rev_json(&state, old_id, "mounting.json")
+        .await
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let new_m = load_rev_json(&state, new_id, "mounting.json")
+        .await
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default();
+    let d = crate::diff::diff_revisions(&old_p, &new_p, &old_m, &new_m);
+    axum::Json(d).into_response()
+}
+
+#[derive(Deserialize)]
+struct ApplyRevisionReq {
+    revision_id: i64,
+}
+
+async fn apply_revision_to_order(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    OfficeUser(auth): OfficeUser,
+    UrlPath(order_id): UrlPath<i64>,
+    axum::Json(req): axum::Json<ApplyRevisionReq>,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    let Ok(Some(order)) = state.db.get_order(order_id) else {
+        return json_err(StatusCode::NOT_FOUND, "orden no encontrada");
+    };
+    let Ok(Some(new_rev)) = state.db.get_revision(req.revision_id) else {
+        return json_err(StatusCode::NOT_FOUND, "revisión nueva no encontrada");
+    };
+    if new_rev.estado != RevisionState::Publicada {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "la revisión nueva debe estar publicada",
+        );
+    }
+
+    let old_p = load_rev_json(&state, order.revision_id, "project.json")
+        .await
+        .unwrap_or_default();
+    let new_p = load_rev_json(&state, new_rev.id, "project.json")
+        .await
+        .unwrap_or_default();
+    let d = crate::diff::diff_revisions(&old_p, &new_p, &[], &[]);
+    let modified: Vec<String> = d.modified_wires.into_iter().map(|m| m.clave).collect();
+
+    let old_rev_id = order.revision_id;
+    match state.db.apply_revision_to_order(
+        order_id,
+        new_rev.id,
+        &modified,
+        &d.removed_wires,
+        auth.user.id,
+    ) {
+        Ok(updated) => {
+            let _ = state
+                .db
+                .set_revision_state(old_rev_id, RevisionState::Obsoleta, auth.user.id);
+            axum::Json(updated).into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 async fn get_pref(

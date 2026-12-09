@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod db;
+pub mod diff;
 pub mod worker;
 
 use axum::Router;

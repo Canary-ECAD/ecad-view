@@ -65,7 +65,7 @@ fn matches_v1_reader() {
         count(|e| e.eclass.as_ref().is_some_and(|c| c.code.is_some())),
         1232
     );
-    assert_eq!(count(|e| e.interfaces.len() > 0), 9);
+    assert_eq!(count(|e| !e.interfaces.is_empty()), 9);
     assert_eq!(count(|e| e.dimensions.diameter.is_some()), 284);
     // La v1 no lee `Nominal diameter` (20 taladros roscados: `M5`…).
     assert_eq!(count(|e| e.dimensions.thread.is_some()), 20);
@@ -253,4 +253,69 @@ fn e3d_type_ids_against_aml() {
     assert_eq!(missing[&166], 580);
     assert_eq!(PartKind::from_type_id(Some(175)), PartKind::RestrictedArea);
     eprintln!("{roles:#?}\nsin AML: {missing:?}");
+}
+
+/// Criterio: las dimensiones del STL generado para una pieza coinciden con las del AML.
+#[test]
+fn stl_dimensions_match_aml() {
+    let s = sample();
+    let by_key = s.aml.by_key();
+    let mut checked = 0usize;
+    let mut matched = 0usize;
+    for entry in s.epdz.models() {
+        let scene = Scene::parse(&entry.data).unwrap();
+        for p in &scene.parts {
+            if !p.kind().is_physical() {
+                continue;
+            }
+            let Some(k) = p.key() else { continue };
+            let Some(&idx) = by_key.get(k.as_str()) else {
+                continue;
+            };
+            let d = &s.aml.elements[idx].dimensions;
+            let (Some(w), Some(h), Some(depth)) = (d.width, d.height, d.depth) else {
+                continue;
+            };
+            if w <= 0.0 || h <= 0.0 || depth <= 0.0 {
+                continue;
+            }
+            let (stl, n) = ecad_core::stl::to_stl(&scene, [p]);
+            if n == 0 {
+                continue;
+            }
+            let tris = ecad_core::stl::read_stl(&stl).unwrap();
+            let (mut min, mut max) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for tri in &tris {
+                for v in &tri[1..] {
+                    for c in 0..3 {
+                        min[c] = min[c].min(v[c]);
+                        max[c] = max[c].max(v[c]);
+                    }
+                }
+            }
+            let mut stl_dims = [
+                f64::from(max[0] - min[0]),
+                f64::from(max[1] - min[1]),
+                f64::from(max[2] - min[2]),
+            ];
+            let mut aml_dims = [w, h, depth];
+            stl_dims.sort_by(f64::total_cmp);
+            aml_dims.sort_by(f64::total_cmp);
+            checked += 1;
+            let diff = (0..3)
+                .map(|c| (stl_dims[c] - aml_dims[c]).abs())
+                .fold(0.0f64, f64::max);
+            if diff < 1.0 {
+                matched += 1;
+            }
+        }
+    }
+    assert!(checked > 100, "pocas piezas comprobadas: {checked}");
+    // La mayoría de piezas físicas coinciden al milímetro; algunas (p.ej.
+    // canaletas o carriles cortados, o piezas con accesorios) tienen longitud
+    // distinta a la ficha estándar del artículo.
+    assert!(
+        matched * 10 >= checked * 7,
+        "solo {matched}/{checked} piezas coinciden en dimensiones STL vs AML"
+    );
 }

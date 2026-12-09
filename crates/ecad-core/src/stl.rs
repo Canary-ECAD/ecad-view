@@ -70,7 +70,9 @@ pub fn read_stl(data: &[u8]) -> Option<Vec<[Vec3; 4]>> {
     }
     let f = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     let tris = data[84..]
-        .chunks_exact(50)
+        .as_chunks::<50>()
+        .0
+        .iter()
         .map(|c| std::array::from_fn(|k| std::array::from_fn(|j| f(&c[k * 12 + j * 4..]))))
         .collect();
     Some(tris)

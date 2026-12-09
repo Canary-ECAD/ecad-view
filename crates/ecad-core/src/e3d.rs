@@ -422,11 +422,7 @@ impl Aabb {
 
 impl Mesh {
     pub fn vertex_count(&self) -> usize {
-        if self.stride == 0 {
-            0
-        } else {
-            self.vertices.len() / self.stride
-        }
+        self.vertices.len().checked_div(self.stride).unwrap_or(0)
     }
 
     /// Posición del vértice `i` (origen si la malla no trae posiciones).
@@ -494,7 +490,7 @@ impl Mesh {
 fn triangles_of(el: &Elements) -> Box<dyn Iterator<Item = [u16; 3]> + '_> {
     let ix = &el.indices;
     match el.mode {
-        Primitive::Triangles => Box::new(ix.chunks_exact(3).map(|c| [c[0], c[1], c[2]])),
+        Primitive::Triangles => Box::new(ix.as_chunks::<3>().0.iter().copied()),
         Primitive::TriangleStrip => Box::new((2..ix.len()).map(move |i| {
             // Alterna el sentido para conservar la orientación.
             if i % 2 == 0 {
@@ -582,7 +578,7 @@ fn read_texture(r: &mut Reader) -> Result<Texture, E3dError> {
     let height = r.u16()?;
     let raw = r.take(usize::from(width) * usize::from(height) * 4)?;
     let mut rgba = raw.to_vec();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Ok(Texture {
@@ -811,15 +807,21 @@ impl<'a> Reader<'a> {
 
     fn u16_buffer(&mut self) -> Result<Vec<u16>, E3dError> {
         let b = self.byte_buffer()?;
-        Ok(b.chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        Ok(b.as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect())
     }
 
     fn f32_buffer(&mut self) -> Result<Vec<f32>, E3dError> {
         let b = self.byte_buffer()?;
-        Ok(b.chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        Ok(b.as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
             .collect())
     }
 
@@ -827,8 +829,11 @@ impl<'a> Reader<'a> {
     fn string(&mut self) -> Result<String, E3dError> {
         let b = self.byte_buffer()?;
         let units = b
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .filter(|&u| u != 0);
         Ok(char::decode_utf16(units)
             .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))

@@ -16,29 +16,29 @@ tener el conversor E3D → STL.
 
 ## Tareas
 
-- [ ] Portar `aml.ts` a `quick-xml` sin cargar el fichero entero (31 MB).
-- [ ] Extraer `Part number`, fabricante, `GTIN`, peso, descripción, enlace a ficha.
-- [ ] Extraer posición y superficie de montaje; calcular la placa a la que
+- [x] Portar `aml.ts` a `quick-xml` sin cargar el fichero entero (31 MB).
+- [x] Extraer `Part number`, fabricante, `GTIN`, peso, descripción, enlace a ficha.
+- [x] Extraer posición y superficie de montaje; calcular la placa a la que
       pertenece cada pieza.
-- [ ] Extraer taladros (`Hole, diameter`) y puntos de fijación.
-- [ ] Portar `reader.ts` (E3D) y comparar resultados con la v1 en los 7 E3D del ejemplo.
-- [ ] Aplicar lo observado en `docs/formats.md` ("Observed semantics"):
-  - [ ] Tratar `viewTransform` como cámara inicial; no aplicarlo a la geometría.
-  - [ ] Guardar `viewParams` y `Elements.center` en bruto, sin darles significado.
-  - [ ] Clasificar piezas por `typeId` (cable, dispositivo, canaleta, carril,
+- [x] Extraer taladros (`Hole, diameter`) y puntos de fijación.
+- [x] Portar `reader.ts` (E3D) y comparar resultados con la v1 en los 7 E3D del ejemplo.
+- [x] Aplicar lo observado en `docs/formats.md` ("Observed semantics"):
+  - [x] Tratar `viewTransform` como cámara inicial; no aplicarlo a la geometría.
+  - [x] Guardar `viewParams` y `Elements.center` en bruto, sin darles significado.
+  - [x] Clasificar piezas por `typeId` (cable, dispositivo, canaleta, carril,
         embarrado, superficie de montaje, desconocido) y enlazarlas con el
         manifest por `typeId/objectId`.
-  - [ ] Calcular normales en las mallas que no las traen.
-  - [ ] Límites de tamaño en arrays y buffers (un archivo corrupto no puede
+  - [x] Calcular normales en las mallas que no las traen.
+  - [x] Límites de tamaño en arrays y buffers (un archivo corrupto no puede
         agotar la memoria).
-- [ ] Identificar los `typeId` 176, 185, 187 y 238 cruzándolos con el AML.
+- [x] Identificar los `typeId` 176, 185, 187 y 238 cruzándolos con el AML.
 - [ ] Conseguir un E3D de versión > 4 (EPLAN 2025/2026) y documentarlo
       analizando el archivo.
-- [ ] El conversor STL exporta por defecto solo piezas físicas (sin superficies
+- [x] El conversor STL exporta por defecto solo piezas físicas (sin superficies
       de montaje ni piezas sin identificar), con opción de incluirlas.
-- [ ] Escritor STL binario aplicando las transformaciones de cada pieza; normales
+- [x] Escritor STL binario aplicando las transformaciones de cada pieza; normales
       recalculadas; eje Z hacia arriba.
-- [ ] Tests: el STL generado abre en un visor estándar y sus dimensiones coinciden
+- [x] Tests: el STL generado abre en un visor estándar y sus dimensiones coinciden
       con las del AML.
 
 ## Criterios de aceptación

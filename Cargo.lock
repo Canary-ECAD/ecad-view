@@ -454,6 +454,9 @@ dependencies = [
 [[package]]
 name = "ecad-front"
 version = "0.1.0"
+dependencies = [
+ "ecad-core",
+]
 
 [[package]]
 name = "ecad-server"

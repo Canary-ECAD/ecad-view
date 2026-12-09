@@ -16,6 +16,6 @@ use db::Db;
 /// Construye el router `/api` completo (usado por el binario y por los tests).
 pub fn build_api_app(db: Db, config: Config) -> Router {
     Router::new()
-        .nest("/api", api::router(ApiState { db, config }))
+        .nest("/api", api::router(ApiState::new(db, config)))
         .layer(CompressionLayer::new())
 }

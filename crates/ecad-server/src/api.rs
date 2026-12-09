@@ -1,25 +1,47 @@
 //! API JSON y subida de ficheros `.epdz`.
 
+use std::collections::HashMap;
+use std::convert::Infallible;
+
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path as UrlPath, State};
-use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
 
 use crate::auth::{
     AuthUser, OfficeUser, SESSION_TTL_SECS, check_csrf, clear_session_cookie, hash_password,
     random_token, session_cookie_header, verify_password,
 };
 use crate::config::Config;
-use crate::db::{Db, RevisionState, Role};
+use crate::db::{Db, OrderRow, RevisionState, Role, WireEnd, WireState};
 use crate::worker;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveWireEvent {
+    pub orden_id: i64,
+    pub conexion_clave: String,
+    pub extremo: WireEnd,
+    pub estado: WireState,
+    pub usuario_id: i64,
+}
 
 #[derive(Clone)]
 pub struct ApiState {
     pub db: Db,
     pub config: Config,
+    pub live: broadcast::Sender<LiveWireEvent>,
+}
+
+impl ApiState {
+    pub fn new(db: Db, config: Config) -> Self {
+        let (live, _) = broadcast::channel(256);
+        Self { db, config, live }
+    }
 }
 
 pub fn router(state: ApiState) -> Router {
@@ -44,6 +66,11 @@ pub fn router(state: ApiState) -> Router {
         .route("/revisions/{id}/plates/{space}", get(revision_plate))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order))
+        .route("/orders/{id}/wires", get(order_wires))
+        .route("/orders/{id}/wires/state", post(set_order_wire_state))
+        .route("/orders/{id}/wires/labels.csv", get(order_labels_csv))
+        .route("/orders/{id}/events/stream", get(order_events_stream))
+        .route("/prefs/{key}", get(get_pref).put(put_pref))
         .route("/events", get(list_events))
         .layer(DefaultBodyLimit::max(max_bytes))
         .layer(Extension(state.db.clone()))
@@ -468,6 +495,260 @@ async fn get_order(
 async fn list_events(State(state): State<ApiState>, OfficeUser(_auth): OfficeUser) -> Response {
     match state.db.list_events(200) {
         Ok(rows) => axum::Json(rows).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// Carga y verifica el acceso a una orden y su `project.json` en caché.
+async fn load_order_project(
+    state: &ApiState,
+    auth: &AuthUser,
+    order_id: i64,
+) -> Result<(OrderRow, serde_json::Value), (StatusCode, String)> {
+    let Ok(Some(order)) = state.db.get_order(order_id) else {
+        return Err((StatusCode::NOT_FOUND, "orden no encontrada".into()));
+    };
+    if !auth.user.rol.can_manage_projects() {
+        let Ok(Some(rev)) = state.db.get_revision(order.revision_id) else {
+            return Err((StatusCode::NOT_FOUND, "revisión no encontrada".into()));
+        };
+        if rev.estado != RevisionState::Publicada {
+            return Err((StatusCode::FORBIDDEN, "revisión no publicada".into()));
+        }
+    }
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("project.json");
+    let bytes = tokio::fs::read(&path).await.map_err(|_| {
+        (
+            StatusCode::NOT_FOUND,
+            "caché de proyecto no disponible".into(),
+        )
+    })?;
+    let project: serde_json::Value = serde_json::from_slice(&bytes)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok((order, project))
+}
+
+/// Clave estable de conexión para estado por extremo (origen -> destino).
+pub fn connection_key(c: &serde_json::Value) -> String {
+    let src = c["source"]["designation"]["full"].as_str().unwrap_or("");
+    let dst = c["target"]["designation"]["full"].as_str().unwrap_or("");
+    format!("{src}->{dst}")
+}
+
+#[derive(Serialize)]
+struct OrderWire {
+    n: usize,
+    clave: String,
+    connection: serde_json::Value,
+    origen_estado: WireState,
+    destino_estado: WireState,
+}
+
+async fn order_wires(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, project) = match load_order_project(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let states = match state.db.list_wire_states(order.id) {
+        Ok(s) => s,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let mut map: HashMap<(String, bool), WireState> = HashMap::new();
+    for s in states {
+        map.insert((s.conexion_clave, s.extremo == WireEnd::Destino), s.estado);
+    }
+    let conns = project["connections"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let wires: Vec<OrderWire> = conns
+        .into_iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            let clave = connection_key(&c);
+            let origen_estado = map
+                .get(&(clave.clone(), false))
+                .copied()
+                .unwrap_or(WireState::Pendiente);
+            let destino_estado = map
+                .get(&(clave.clone(), true))
+                .copied()
+                .unwrap_or(WireState::Pendiente);
+            OrderWire {
+                n: idx + 1,
+                clave,
+                connection: c,
+                origen_estado,
+                destino_estado,
+            }
+        })
+        .collect();
+    axum::Json(serde_json::json!({
+        "order": order,
+        "wires": wires,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SetWireStateReq {
+    conexion_clave: String,
+    extremo: WireEnd,
+    estado: WireState,
+}
+
+async fn set_order_wire_state(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+    axum::Json(req): axum::Json<SetWireStateReq>,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    let Ok(Some(order)) = state.db.get_order(id) else {
+        return json_err(StatusCode::NOT_FOUND, "orden no encontrada");
+    };
+    if !auth.user.rol.can_manage_projects() {
+        let Ok(Some(rev)) = state.db.get_revision(order.revision_id) else {
+            return json_err(StatusCode::NOT_FOUND, "revisión no encontrada");
+        };
+        if rev.estado != RevisionState::Publicada {
+            return json_err(StatusCode::FORBIDDEN, "revisión no publicada");
+        }
+    }
+    match state.db.set_wire_end_state(
+        id,
+        &req.conexion_clave,
+        req.extremo,
+        req.estado,
+        auth.user.id,
+    ) {
+        Ok((row, prev)) => {
+            let _ = state.live.send(LiveWireEvent {
+                orden_id: id,
+                conexion_clave: row.conexion_clave.clone(),
+                extremo: row.extremo,
+                estado: row.estado,
+                usuario_id: auth.user.id,
+            });
+            axum::Json(serde_json::json!({
+                "row": row,
+                "anterior": prev,
+            }))
+            .into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn order_events_stream(
+    State(state): State<ApiState>,
+    _auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let rx = state.live.subscribe();
+    let stream = futures_util::stream::unfold((rx, id), |(mut rx, order_id)| async move {
+        loop {
+            match rx.recv().await {
+                Ok(ev) if ev.orden_id == order_id => {
+                    let data = serde_json::to_string(&ev).unwrap_or_default();
+                    return Some((
+                        Ok(Event::default().event("wire").data(data)),
+                        (rx, order_id),
+                    ));
+                }
+                Ok(_) => continue,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn order_labels_csv(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, project) = match load_order_project(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let mut csv = String::from("n;origen;destino;seccion;color;longitud;tipo;potencial\n");
+    if let Some(conns) = project["connections"].as_array() {
+        for (idx, c) in conns.iter().enumerate() {
+            use std::fmt::Write;
+            let _ = writeln!(
+                csv,
+                "{};{};{};{};{};{};{};{}",
+                idx + 1,
+                csv_cell(c["source"]["designation"]["full"].as_str().unwrap_or("")),
+                csv_cell(c["target"]["designation"]["full"].as_str().unwrap_or("")),
+                csv_cell(c["cross_section"].as_str().unwrap_or("")),
+                csv_cell(c["color"].as_str().unwrap_or("")),
+                csv_cell(c["length"].as_str().unwrap_or("")),
+                csv_cell(c["conductor_type"].as_str().unwrap_or("")),
+                csv_cell(c["potential"].as_str().unwrap_or("")),
+            );
+        }
+    }
+    let disp = format!("attachment; filename=\"etiquetas-orden-{}.csv\"", order.id);
+    (
+        [
+            (CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (CONTENT_DISPOSITION, disp),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+fn csv_cell(s: &str) -> String {
+    if s.contains([';', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_owned()
+    }
+}
+
+async fn get_pref(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(key): UrlPath<String>,
+) -> Response {
+    match state.db.get_user_prefs(auth.user.id, &key) {
+        Ok(Some(json)) => ([(CONTENT_TYPE, "application/json")], json).into_response(),
+        Ok(None) => ([(CONTENT_TYPE, "application/json")], "{}").into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn put_pref(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    auth: AuthUser,
+    UrlPath(key): UrlPath<String>,
+    body: String,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    if serde_json::from_str::<serde_json::Value>(&body).is_err() {
+        return json_err(StatusCode::BAD_REQUEST, "JSON no válido");
+    }
+    match state.db.save_user_prefs(auth.user.id, &key, &body) {
+        Ok(()) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

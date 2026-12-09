@@ -573,6 +573,7 @@ dependencies = [
  "ecad-core",
  "ecad-front",
  "ecad-ui",
+ "futures-util",
  "http-body-util",
  "leptos",
  "leptos_axum",

@@ -164,10 +164,9 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
             serde_json::json!({ "revision_id": rev_id, "espacio_instalacion": "A1" }).to_string(),
         ))
         .unwrap();
-    assert_eq!(
-        app.clone().oneshot(order_req).await.unwrap().status(),
-        StatusCode::CREATED
-    );
+    let order_resp = app.clone().oneshot(order_req).await.unwrap();
+    assert_eq!(order_resp.status(), StatusCode::CREATED);
+    let order_id = body_json(order_resp).await["id"].as_i64().unwrap();
 
     // Taller ve la orden, el SVG de la página 1 y la vista de placa A1.
     for uri in [
@@ -186,6 +185,101 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
             "{uri}"
         );
     }
+
+    // Sprint 4: taller lista cables, filtra por -XD11, marca ambos extremos y recibe SSE.
+    let wires_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/wires"))
+        .header(header::COOKIE, &luis_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let wires_json = body_json(app.clone().oneshot(wires_req).await.unwrap()).await;
+    let wires = wires_json["wires"].as_array().unwrap();
+    assert_eq!(wires.len(), 847);
+    let xd11 = wires
+        .iter()
+        .find(|w| {
+            w["connection"]["source"]["designation"]["full"]
+                .as_str()
+                .is_some_and(|s| s.contains("-XD11"))
+                || w["connection"]["target"]["designation"]["full"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("-XD11"))
+        })
+        .expect("debe haber al menos un cable en -XD11");
+    let clave = xd11["clave"].as_str().unwrap().to_owned();
+
+    // Suscribirse al stream SSE antes de marcar.
+    let sse_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/events/stream"))
+        .header(header::COOKIE, &ana_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let sse_resp = app.clone().oneshot(sse_req).await.unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let mut sse_body = sse_resp.into_body();
+
+    for ext in ["origen", "destino"] {
+        let mark = Request::builder()
+            .method("POST")
+            .uri(format!("/api/orders/{order_id}/wires/state"))
+            .header(header::COOKIE, &luis_cookie)
+            .header("x-csrf-token", &luis_csrf)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                serde_json::json!({
+                    "conexion_clave": clave,
+                    "extremo": ext,
+                    "estado": "hecho",
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(mark).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let j = body_json(resp).await;
+        assert_eq!(j["anterior"], "pendiente");
+    }
+
+    // El otro operario recibe el evento en vivo en < 1 s.
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(1), sse_body.frame())
+        .await
+        .expect("timeout esperando SSE")
+        .unwrap()
+        .unwrap();
+    let chunk = String::from_utf8_lossy(frame.data_ref().unwrap());
+    assert!(chunk.contains(&clave), "SSE recibido: {chunk}");
+
+    // Exportación CSV de etiquetas.
+    let csv_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/wires/labels.csv"))
+        .header(header::COOKIE, &luis_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let csv_resp = app.clone().oneshot(csv_req).await.unwrap();
+    assert_eq!(csv_resp.status(), StatusCode::OK);
+    let csv_bytes = csv_resp.into_body().collect().await.unwrap().to_bytes();
+    let csv_text = std::str::from_utf8(&csv_bytes).unwrap();
+    assert_eq!(csv_text.lines().count(), 848);
+
+    // Persistencia de preferencias de usuario.
+    let put_pref = Request::builder()
+        .method("PUT")
+        .uri("/api/prefs/wiring")
+        .header(header::COOKIE, &luis_cookie)
+        .header("x-csrf-token", &luis_csrf)
+        .body(Body::from(r#"{"estado":"pendiente"}"#))
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(put_pref).await.unwrap().status(),
+        StatusCode::OK
+    );
+    let get_pref = Request::builder()
+        .uri("/api/prefs/wiring")
+        .header(header::COOKIE, &luis_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let pref_json = body_json(app.clone().oneshot(get_pref).await.unwrap()).await;
+    assert_eq!(pref_json["estado"], "pendiente");
 
     // Taller NO puede crear proyectos ni publicar.
     let forbidden_proj = Request::builder()

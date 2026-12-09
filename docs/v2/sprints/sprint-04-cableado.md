@@ -25,13 +25,13 @@ extremo. Es la pantalla principal de la v2.
 
 ## Tareas
 
-- [ ] Diseño visual de la pantalla (mockup a 1920×1080) y tokens de color/tipografía.
-- [ ] Componente de tabla virtualizada (miles de filas sin perder fluidez).
-- [ ] API de estados con registro de evento por cambio.
-- [ ] Actualización en vivo (WebSocket o SSE).
-- [ ] Persistencia de filtros y columnas por usuario.
-- [ ] Modo alto contraste y modo oscuro.
-- [ ] Exportación de etiquetas (CSV genérico; formatos de fabricante más adelante).
+- [x] Diseño visual de la pantalla (mockup a 1920×1080) y tokens de color/tipografía.
+- [x] Componente de tabla virtualizada (miles de filas sin perder fluidez).
+- [x] API de estados con registro de evento por cambio.
+- [x] Actualización en vivo (WebSocket o SSE).
+- [x] Persistencia de filtros y columnas por usuario.
+- [x] Modo alto contraste y modo oscuro.
+- [x] Exportación de etiquetas (CSV genérico; formatos de fabricante más adelante).
 
 ## Criterios de aceptación
 

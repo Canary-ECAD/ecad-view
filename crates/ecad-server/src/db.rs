@@ -138,6 +138,65 @@ pub struct UploadJobRow {
     pub creado_en: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireEnd {
+    Origen,
+    Destino,
+}
+
+impl WireEnd {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Origen => "origen",
+            Self::Destino => "destino",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WireState {
+    Pendiente,
+    Hecho,
+    Comprobado,
+    Desmontar,
+    Retirado,
+}
+
+impl WireState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pendiente => "pendiente",
+            Self::Hecho => "hecho",
+            Self::Comprobado => "comprobado",
+            Self::Desmontar => "desmontar",
+            Self::Retirado => "retirado",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "pendiente" => Some(Self::Pendiente),
+            "hecho" => Some(Self::Hecho),
+            "comprobado" => Some(Self::Comprobado),
+            "desmontar" => Some(Self::Desmontar),
+            "retirado" => Some(Self::Retirado),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WireEndStateRow {
+    pub orden_id: i64,
+    pub conexion_clave: String,
+    pub extremo: WireEnd,
+    pub estado: WireState,
+    pub usuario_id: i64,
+    pub cuando: i64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct EventRow {
     pub id: i64,
@@ -253,6 +312,15 @@ CREATE TABLE IF NOT EXISTS trabajo_subida (
 );
 ";
 
+const MIGRATION_2: &str = "
+CREATE TABLE IF NOT EXISTS preferencia_usuario (
+    usuario_id  INTEGER NOT NULL REFERENCES usuario(id) ON DELETE CASCADE,
+    clave       TEXT NOT NULL,
+    valor_json  TEXT NOT NULL,
+    PRIMARY KEY (usuario_id, clave)
+);
+";
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
@@ -287,6 +355,20 @@ impl Db {
             conn.execute_batch(MIGRATION_1)?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?1)",
+                params![now_unix()],
+            )?;
+        }
+        let applied_2: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 2",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if applied_2.is_none() {
+            conn.execute_batch(MIGRATION_2)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (2, ?1)",
                 params![now_unix()],
             )?;
         }
@@ -733,6 +815,120 @@ impl Db {
             })
         })?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    /// Cambia el estado de un extremo de cable en una orden, registra evento
+    /// inmutable y devuelve el estado anterior (para deshacer).
+    pub fn set_wire_end_state(
+        &self,
+        orden_id: i64,
+        conexion_clave: &str,
+        extremo: WireEnd,
+        estado: WireState,
+        usuario_id: i64,
+    ) -> Result<(WireEndStateRow, WireState)> {
+        let cuando = now_unix();
+        let conn = self.lock();
+        let prev_str: Option<String> = conn
+            .query_row(
+                "SELECT estado FROM estado_extremo WHERE orden_id = ?1 AND conexion_clave = ?2 AND extremo = ?3",
+                params![orden_id, conexion_clave, extremo.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let prev = prev_str
+            .as_deref()
+            .and_then(WireState::parse)
+            .unwrap_or(WireState::Pendiente);
+
+        conn.execute(
+            "INSERT INTO estado_extremo (orden_id, conexion_clave, extremo, estado, usuario_id, cuando)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(orden_id, conexion_clave, extremo) DO UPDATE SET
+               estado = excluded.estado,
+               usuario_id = excluded.usuario_id,
+               cuando = excluded.cuando",
+            params![
+                orden_id,
+                conexion_clave,
+                extremo.as_str(),
+                estado.as_str(),
+                usuario_id,
+                cuando
+            ],
+        )?;
+        drop(conn);
+
+        self.log_event(
+            Some(orden_id),
+            Some(usuario_id),
+            "cable.estado",
+            &serde_json::json!({
+                "conexion_clave": conexion_clave,
+                "extremo": extremo.as_str(),
+                "anterior": prev.as_str(),
+                "estado": estado.as_str(),
+            }),
+        )?;
+
+        Ok((
+            WireEndStateRow {
+                orden_id,
+                conexion_clave: conexion_clave.to_owned(),
+                extremo,
+                estado,
+                usuario_id,
+                cuando,
+            },
+            prev,
+        ))
+    }
+
+    pub fn list_wire_states(&self, orden_id: i64) -> Result<Vec<WireEndStateRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT orden_id, conexion_clave, extremo, estado, usuario_id, cuando
+             FROM estado_extremo WHERE orden_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![orden_id], |r| {
+            let ext_s: String = r.get(2)?;
+            let est_s: String = r.get(3)?;
+            Ok(WireEndStateRow {
+                orden_id: r.get(0)?,
+                conexion_clave: r.get(1)?,
+                extremo: if ext_s == "destino" {
+                    WireEnd::Destino
+                } else {
+                    WireEnd::Origen
+                },
+                estado: WireState::parse(&est_s).unwrap_or(WireState::Pendiente),
+                usuario_id: r.get(4)?,
+                cuando: r.get(5)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn save_user_prefs(&self, usuario_id: i64, clave: &str, valor_json: &str) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO preferencia_usuario (usuario_id, clave, valor_json)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(usuario_id, clave) DO UPDATE SET valor_json = excluded.valor_json",
+            params![usuario_id, clave, valor_json],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_user_prefs(&self, usuario_id: i64, clave: &str) -> Result<Option<String>> {
+        self.lock()
+            .query_row(
+                "SELECT valor_json FROM preferencia_usuario WHERE usuario_id = ?1 AND clave = ?2",
+                params![usuario_id, clave],
+                |r| r.get(0),
+            )
+            .optional()
             .map_err(Into::into)
     }
 }

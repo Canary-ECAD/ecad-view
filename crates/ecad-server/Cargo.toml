@@ -15,6 +15,7 @@ ecad-ui = { workspace = true, features = ["ssr"] }
 argon2.workspace = true
 axum.workspace = true
 axum-server.workspace = true
+futures-util.workspace = true
 leptos = { workspace = true, features = ["ssr"] }
 leptos_axum.workspace = true
 rand.workspace = true

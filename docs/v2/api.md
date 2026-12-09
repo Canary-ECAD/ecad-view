@@ -38,4 +38,9 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `GET` | `/api/orders` | Autenticado | Lista órdenes de fabricación (`taller` solo ve las de revisiones publicadas). |
 | `POST` | `/api/orders` | `oficina` | Crea orden (`{"revision_id","espacio_instalacion"}`) sobre una revisión publicada. |
 | `GET` | `/api/orders/{id}` | Autenticado | Detalle de una orden. |
+| `GET` | `/api/orders/{id}/wires` | Autenticado | Lista de conexiones con estado de `origen` y `destino`. |
+| `POST` | `/api/orders/{id}/wires/state` | Autenticado | Actualiza estado (`conexion_clave`, `extremo`, `estado`), registra evento y emite SSE. |
+| `GET` | `/api/orders/{id}/wires/labels.csv` | Autenticado | Exporta etiquetas de cable en CSV (`;`). |
+| `GET` | `/api/orders/{id}/events/stream` | Autenticado | Stream SSE (`event: wire`) con cambios en vivo de la orden. |
+| `GET` / `PUT` | `/api/prefs/{key}` | Autenticado | Preferencias JSON persistidas por usuario. |
 | `GET` | `/api/events` | `oficina` | Últimos 200 eventos del registro inmutable. |

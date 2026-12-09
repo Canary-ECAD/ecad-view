@@ -11,12 +11,14 @@ use serde::{Deserialize, Serialize};
 
 mod office;
 mod viewer;
+mod wiring;
 
 #[cfg(feature = "ssr")]
 pub mod store;
 
 pub use office::{LoginView, OfficeView};
 pub use viewer::PageViewer;
+pub use wiring::{OrdersView, WiringView};
 
 /// Resumen del proyecto abierto, para la cabecera y la lista de páginas.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +80,7 @@ pub fn App() -> impl IntoView {
                     </Transition>
                     <nav class="topnav">
                         <A href="/pagina/1">"Esquemas"</A>
+                        <A href="/ordenes">"Órdenes"</A>
                         <A href="/oficina">"Oficina"</A>
                         <A href="/login">"Acceso"</A>
                     </nav>
@@ -93,6 +96,8 @@ pub fn App() -> impl IntoView {
                     <Routes fallback=|| view! { <p class="muted pad">"Página no encontrada."</p> }>
                         <Route path=path!("") view=|| view! { <Redirect path="/pagina/1" /> } />
                         <Route path=path!("/pagina/:n") view=PageViewer />
+                        <Route path=path!("/ordenes") view=OrdersView />
+                        <Route path=path!("/orden/:id") view=WiringView />
                         <Route path=path!("/oficina") view=OfficeView />
                         <Route path=path!("/login") view=LoginView />
                     </Routes>

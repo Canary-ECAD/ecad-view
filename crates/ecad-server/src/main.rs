@@ -161,13 +161,7 @@ async fn serve(config: Config) -> Result<(), String> {
             shell,
         ))
         .with_state(options)
-        .nest(
-            "/api",
-            api::router(ApiState {
-                db,
-                config: config.clone(),
-            }),
-        )
+        .nest("/api", api::router(ApiState::new(db, config.clone())))
         .layer(Extension(store))
         .layer(CompressionLayer::new());
 

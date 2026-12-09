@@ -1,0 +1,9 @@
+# Configuración de ejemplo para ecad-server
+bind = "0.0.0.0:3000"
+data_dir = "/data"
+max_upload_mb = 256
+
+# Descomentar para activar HTTPS directo con certificado propio de la empresa:
+# [tls]
+# cert = "/etc/ecad/cert.pem"
+# key = "/etc/ecad/key.pem"

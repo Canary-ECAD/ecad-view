@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ECAD View v2 — Fabricación de cuadros eléctricos desde .epdz</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --line: #334155;
+      --text: #f8fafc;
+      --muted: #cbd5e1;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    main { max-width: 1040px; margin: 0 auto; padding: 48px 24px; }
+    h1 { font-size: 2.2rem; margin: 0 0 12px; }
+    .lead { font-size: 1.15rem; color: var(--muted); max-width: 70ch; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 16px;
+      margin: 36px 0;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 20px;
+    }
+    .card h2 { font-size: 1.05rem; margin: 0 0 8px; color: var(--accent); }
+    .card p { margin: 0; color: var(--muted); font-size: 0.95rem; }
+    footer { margin-top: 48px; color: var(--muted); font-size: 0.9rem; border-top: 1px solid var(--line); padding-top: 16px; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>ECAD View v2</h1>
+    <p class="lead">
+      Herramienta de taller para fabricar, cablear y verificar cuadros eléctricos a partir de
+      exportaciones <code>.epdz</code> de EPLAN. Todo corre en el servidor propio de tu empresa,
+      sin nube ni dependencias externas.
+    </p>
+
+    <section class="grid" aria-label="Capacidades">
+      <article class="card">
+        <h2>Lista de cableado 1080p</h2>
+        <p>Origen, destino, sección, color, pelado, puntera, dirección de salida y estado por extremo en vivo.</p>
+      </article>
+      <article class="card">
+        <h2>Esquemas y placa frontal 2D</h2>
+        <p>Páginas SVG nítidas y proyección ortográfica E3D → SVG con cantos, designaciones y recorrido del cable.</p>
+      </article>
+      <article class="card">
+        <h2>Picking, montaje y mecanizado</h2>
+        <p>BOM agrupada con lector GTIN, orden de montaje por carril, lista de cortes, plano de taladros y exportación STL.</p>
+      </article>
+      <article class="card">
+        <h2>Revisiones sin perder trabajo</h2>
+        <p>Compara revisiones de EPLAN, conserva el trabajo intacto y marca desmontajes o puntos a revisar.</p>
+      </article>
+      <article class="card">
+        <h2>Seguimiento e informe PDF</h2>
+        <p>Avance por orden y operario, tiempo activo, comentarios resueltos e informe de cierre en PDF.</p>
+      </article>
+      <article class="card">
+        <h2>Trabajo sin red en obra</h2>
+        <p>Descarga la orden al puesto y sincroniza al reconectar sin duplicar ni perder cambios.</p>
+      </article>
+    </section>
+
+    <footer>
+      Despliegue on-premise en Windows, Linux (systemd) o Docker. Esta web pública es informativa y no admite subida de proyectos.
+    </footer>
+  </main>
+</body>
+</html>

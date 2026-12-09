@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "ecad-server",
+      "runtimeExecutable": "cargo",
+      "runtimeArgs": ["leptos", "watch"],
+      "port": 3000,
+      "url": "http://127.0.0.1:3000"
+    }
+  ]
+}

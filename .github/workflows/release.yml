@@ -15,7 +15,7 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-leptos --locked
-      - run: cargo leptos build --release --locked
+      - run: cargo leptos build --release
       - run: cargo build -p ecad-cli --release --locked
       - name: Package Linux bundle
         run: |
@@ -39,7 +39,7 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo install cargo-leptos --locked
-      - run: cargo leptos build --release --locked
+      - run: cargo leptos build --release
       - run: cargo build -p ecad-cli --release --locked
       - name: Package Windows bundle
         shell: bash

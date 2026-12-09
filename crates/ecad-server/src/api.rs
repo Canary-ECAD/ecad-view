@@ -61,11 +61,14 @@ pub fn router(state: ApiState) -> Router {
         .route("/revisions/{id}/publish", post(publish_revision))
         .route("/revisions/{id}/obsolete", post(obsolete_revision))
         .route("/revisions/{id}/project", get(revision_project))
+        .route("/revisions/{id}/devices", get(revision_devices))
         .route("/revisions/{id}/pages/{n}", get(revision_page))
         .route("/revisions/{id}/assets/{name}", get(revision_asset))
         .route("/revisions/{id}/plates/{space}", get(revision_plate))
         .route("/orders", get(list_orders).post(create_order))
         .route("/orders/{id}", get(get_order))
+        .route("/orders/{id}/plate", get(order_plate))
+        .route("/orders/{id}/wire-paths", get(order_wire_paths))
         .route("/orders/{id}/wires", get(order_wires))
         .route("/orders/{id}/wires/state", post(set_order_wire_state))
         .route("/orders/{id}/wires/labels.csv", get(order_labels_csv))
@@ -719,6 +722,87 @@ fn csv_cell(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_owned()
+    }
+}
+
+async fn revision_devices(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(rev_id): UrlPath<i64>,
+) -> Response {
+    let Ok(Some(rev)) = state.db.get_revision(rev_id) else {
+        return json_err(StatusCode::NOT_FOUND, "revisión no encontrada");
+    };
+    if !auth.user.rol.can_manage_projects() && rev.estado != RevisionState::Publicada {
+        return json_err(StatusCode::FORBIDDEN, "revisión no publicada");
+    }
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{rev_id}"))
+        .join("devices.json");
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Err(_) => json_err(
+            StatusCode::NOT_FOUND,
+            "índice de dispositivos no disponible",
+        ),
+    }
+}
+
+async fn order_plate(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let Ok(Some(order)) = state.db.get_order(id) else {
+        return json_err(StatusCode::NOT_FOUND, "orden no encontrada");
+    };
+    if !auth.user.rol.can_manage_projects() {
+        let Ok(Some(rev)) = state.db.get_revision(order.revision_id) else {
+            return json_err(StatusCode::NOT_FOUND, "revisión no encontrada");
+        };
+        if rev.estado != RevisionState::Publicada {
+            return json_err(StatusCode::FORBIDDEN, "revisión no publicada");
+        }
+    }
+    let safe = worker::sanitize_slug(&order.espacio_instalacion);
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("plates")
+        .join(format!("{safe}.svg"));
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(CONTENT_TYPE, "image/svg+xml; charset=utf-8")], bytes).into_response(),
+        Err(_) => json_err(StatusCode::NOT_FOUND, "placa no encontrada"),
+    }
+}
+
+async fn order_wire_paths(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let Ok(Some(order)) = state.db.get_order(id) else {
+        return json_err(StatusCode::NOT_FOUND, "orden no encontrada");
+    };
+    if !auth.user.rol.can_manage_projects() {
+        let Ok(Some(rev)) = state.db.get_revision(order.revision_id) else {
+            return json_err(StatusCode::NOT_FOUND, "revisión no encontrada");
+        };
+        if rev.estado != RevisionState::Publicada {
+            return json_err(StatusCode::FORBIDDEN, "revisión no publicada");
+        }
+    }
+    let path = state
+        .config
+        .cache_dir()
+        .join(format!("rev_{}", order.revision_id))
+        .join("wire_paths.json");
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => ([(CONTENT_TYPE, "application/json")], bytes).into_response(),
+        Err(_) => ([(CONTENT_TYPE, "application/json")], b"{}".to_vec()).into_response(),
     }
 }
 

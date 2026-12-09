@@ -17,13 +17,13 @@ y en la placa, sin visor 3D.
 
 ## Tareas
 
-- [ ] Portar el saneado de SVG de la v1 (scripts de EPLAN, recursos relativos).
-- [ ] Portar el índice de dispositivos y la navegación `jumpToFunction`.
-- [ ] Proyección ortográfica E3D → SVG por placa: siluetas, cantos, orden de
+- [x] Portar el saneado de SVG de la v1 (scripts de EPLAN, recursos relativos).
+- [x] Portar el índice de dispositivos y la navegación `jumpToFunction`.
+- [x] Proyección ortográfica E3D → SVG por placa: siluetas, cantos, orden de
       profundidad, texto de designación.
-- [ ] Recorrido del cable: usar la geometría de `connection3did` si existe, si no
+- [x] Recorrido del cable: usar la geometría de `connection3did` si existe, si no
       unir los dos bornes en línea recta.
-- [ ] Caché de vistas generadas por revisión.
+- [x] Caché de vistas generadas por revisión.
 
 ## Criterios de aceptación
 

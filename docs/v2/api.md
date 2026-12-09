@@ -27,6 +27,7 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `POST` | `/api/revisions/{id}/publish` | `oficina` | Pasa una revisión a `publicada`. |
 | `POST` | `/api/revisions/{id}/obsolete` | `oficina` | Pasa una revisión a `obsoleta`. |
 | `GET` | `/api/revisions/{id}/project` | Autenticado | `project.json` preprocesado de la revisión. |
+| `GET` | `/api/revisions/{id}/devices` | Autenticado | Índice de dispositivos (`designation`, `part_number`, `e3d_key`, `svg_id`, `page`). |
 | `GET` | `/api/revisions/{id}/pages/{n}` | Autenticado | SVG saneado de la página `n` (1-indexed). |
 | `GET` | `/api/revisions/{id}/assets/{name}` | Autenticado | Imagen incrustada de una página de esquema. |
 | `GET` | `/api/revisions/{id}/plates/{space}` | Autenticado | SVG frontal 2D generado por `ecad-front`. |
@@ -38,6 +39,8 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `GET` | `/api/orders` | Autenticado | Lista órdenes de fabricación (`taller` solo ve las de revisiones publicadas). |
 | `POST` | `/api/orders` | `oficina` | Crea orden (`{"revision_id","espacio_instalacion"}`) sobre una revisión publicada. |
 | `GET` | `/api/orders/{id}` | Autenticado | Detalle de una orden. |
+| `GET` | `/api/orders/{id}/plate` | Autenticado | SVG frontal 2D de la placa correspondiente a la orden. |
+| `GET` | `/api/orders/{id}/wire-paths` | Autenticado | Recorridos 2D proyectados por clave de conexión. |
 | `GET` | `/api/orders/{id}/wires` | Autenticado | Lista de conexiones con estado de `origen` y `destino`. |
 | `POST` | `/api/orders/{id}/wires/state` | Autenticado | Actualiza estado (`conexion_clave`, `extremo`, `estado`), registra evento y emite SSE. |
 | `GET` | `/api/orders/{id}/wires/labels.csv` | Autenticado | Exporta etiquetas de cable en CSV (`;`). |

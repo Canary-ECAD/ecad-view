@@ -113,6 +113,9 @@ pub fn WiringView() -> impl IntoView {
     let undo_stack = RwSignal::new(Vec::<(String, String, String)>::new());
     let high_contrast = RwSignal::new(false);
     let status_msg = RwSignal::new(Option::<String>::None);
+    let right_tab = RwSignal::new(String::from("ficha"));
+    let plate_svg = RwSignal::new(Option::<String>::None);
+    let wire_paths = RwSignal::new(std::collections::HashMap::<String, Vec<[f64; 2]>>::new());
 
     #[cfg(target_arch = "wasm32")]
     Effect::new(move |_| {
@@ -134,6 +137,16 @@ pub fn WiringView() -> impl IntoView {
                     wires.set(resp.wires);
                 }
                 Err(e) => status_msg.set(Some(e)),
+            }
+            if let Ok(svg) = fetch_text(&format!("/api/orders/{id}/plate")).await {
+                plate_svg.set(Some(svg));
+            }
+            if let Ok(paths) = fetch_json::<std::collections::HashMap<String, Vec<[f64; 2]>>>(
+                &format!("/api/orders/{id}/wire-paths"),
+            )
+            .await
+            {
+                wire_paths.set(paths);
             }
         });
 
@@ -168,7 +181,16 @@ pub fn WiringView() -> impl IntoView {
     });
 
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = (order_id, wires, order_label, csrf, undo_stack, status_msg);
+    let _ = (
+        order_id,
+        wires,
+        order_label,
+        csrf,
+        undo_stack,
+        status_msg,
+        plate_svg,
+        wire_paths,
+    );
 
     let filtered = move || {
         let q = query.get().to_ascii_lowercase();
@@ -362,7 +384,28 @@ pub fn WiringView() -> impl IntoView {
                 </div>
 
                 <aside class="wire-card">
+                    <div class="end-actions">
+                        <button type="button" on:click=move |_| right_tab.set("ficha".into())>"Ficha"</button>
+                        <button type="button" on:click=move |_| right_tab.set("placa".into())>"Placa"</button>
+                    </div>
                     {move || {
+                        if right_tab.get() == "placa" {
+                            let svg = plate_svg.get().unwrap_or_else(|| "<p class=\"muted\">Sin vista de placa.</p>".into());
+                            let overlay = selected_key.get().and_then(|k| {
+                                let pts = wire_paths.get().get(&k).cloned()?;
+                                if pts.len() < 2 {
+                                    return None;
+                                }
+                                let poly = pts.iter().map(|[x, y]| format!("{x:.1},{y:.1}")).collect::<Vec<_>>().join(" ");
+                                Some(format!("Recorrido ({} puntos): {poly}", pts.len()))
+                            });
+                            return view! {
+                                <div class="plate-box">
+                                    {overlay.map(|t| view! { <p class="mono muted">{t}</p> })}
+                                    <div class="plate-svg" inner_html=svg></div>
+                                </div>
+                            }.into_any();
+                        }
                         let sel = selected_key.get();
                         let current = sel.and_then(|k| wires.get().into_iter().find(|w| w.clave == k));
                         match current {
@@ -405,6 +448,27 @@ pub fn WiringView() -> impl IntoView {
             </div>
         </div>
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_text(url: &str) -> Result<String, String> {
+    let window = web_sys::window().ok_or("sin window")?;
+    let resp_val = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let resp: web_sys::Response = resp_val.dyn_into().map_err(|e| format!("{e:?}"))?;
+    let text_val = wasm_bindgen_futures::JsFuture::from(resp.text().map_err(|e| format!("{e:?}"))?)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let text = text_val.as_string().unwrap_or_default();
+    if !resp.ok() {
+        return Err(if text.is_empty() {
+            format!("HTTP {}", resp.status())
+        } else {
+            text
+        });
+    }
+    Ok(text)
 }
 
 #[cfg(target_arch = "wasm32")]

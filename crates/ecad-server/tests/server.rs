@@ -168,11 +168,15 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
     assert_eq!(order_resp.status(), StatusCode::CREATED);
     let order_id = body_json(order_resp).await["id"].as_i64().unwrap();
 
-    // Taller ve la orden, el SVG de la página 1 y la vista de placa A1.
+    // Taller ve la orden, el SVG de la página 1, la vista de placa A1, el
+    // índice de dispositivos y los recorridos de cable.
     for uri in [
         "/api/orders".to_owned(),
         format!("/api/revisions/{rev_id}/pages/1"),
         format!("/api/revisions/{rev_id}/plates/A1"),
+        format!("/api/revisions/{rev_id}/devices"),
+        format!("/api/orders/{order_id}/plate"),
+        format!("/api/orders/{order_id}/wire-paths"),
     ] {
         let req = Request::builder()
             .uri(&uri)

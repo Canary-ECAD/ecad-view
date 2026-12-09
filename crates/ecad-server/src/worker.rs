@@ -1,9 +1,11 @@
 //! Procesado en segundo plano de ficheros `.epdz` subidos al servidor.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ecad_core::{Epdz, svg};
-use ecad_front::{ViewPlane, project_svg};
+use ecad_front::{PartMeta, ViewPlane, project_svg_with_meta, project_wire_path};
+use serde::Serialize;
 
 use crate::config::Config;
 use crate::db::Db;
@@ -90,17 +92,96 @@ fn process_sync(db: &Db, config: &Config, input: &UploadJobInput) -> Result<i64,
     db.update_upload_job(input.job_id, "procesando", 75, None, Some(rev.id))
         .map_err(|e| e.to_string())?;
 
+    // Índice de dispositivos y metadatos para enriquecer las vistas de placa.
+    let mut part_meta: HashMap<String, PartMeta> = HashMap::new();
+    if let Ok(Some(aml)) = epdz.aml() {
+        for (k, idx) in aml.by_key() {
+            let el = &aml.elements[idx];
+            part_meta.insert(
+                k.to_owned(),
+                PartMeta {
+                    designation: el.name.clone(),
+                    part_number: el.part_number.clone(),
+                },
+            );
+        }
+    }
+
+    let mut devices = Vec::new();
+    for f in &project.functions {
+        let part_number = f.parts.first().map(|p| p.number.clone());
+        if !f.designation.full.is_empty() || f.svg_id.is_some() || part_number.is_some() {
+            devices.push(DeviceEntry {
+                designation: f.designation.full.clone(),
+                part_number,
+                oid: f.oid.clone(),
+                svg_id: f.svg_id.clone(),
+                pages: f.pages.clone(),
+            });
+        }
+    }
+    if let Ok(dev_json) = serde_json::to_vec(&devices) {
+        let _ = std::fs::write(rev_cache.join("devices.json"), dev_json);
+    }
+
+    let mut scenes_by_space: HashMap<String, ecad_core::e3d::Scene> = HashMap::new();
     for space in &project.installation_spaces {
         let Some(file) = &space.file else { continue };
         if let Ok(scene) = epdz.scene(file) {
             let parts = scene.parts.iter().filter(|p| p.kind().is_physical());
-            let svg = project_svg(&scene, parts, ViewPlane::default());
-            let safe = sanitize_slug(space.code.as_deref().unwrap_or(&space.name));
-            let _ = std::fs::write(plates_dir.join(format!("{safe}.svg")), svg);
+            let svg = project_svg_with_meta(&scene, parts, ViewPlane::default(), &part_meta);
+            let slug = sanitize_slug(space.code.as_deref().unwrap_or(&space.name));
+            let _ = std::fs::write(plates_dir.join(format!("{slug}.svg")), svg);
+            scenes_by_space.insert(slug, scene);
         }
     }
 
+    let mut wire_paths: HashMap<String, Vec<[f64; 2]>> = HashMap::new();
+    for c in &project.connections {
+        let key = format!(
+            "{}->{}",
+            c.source.designation.full, c.target.designation.full
+        );
+        let space_slug = c.installation_space.as_deref().map(sanitize_slug);
+        let scene = space_slug
+            .as_deref()
+            .and_then(|s| scenes_by_space.get(s))
+            .or_else(|| scenes_by_space.values().next());
+        let src_xyz = c
+            .source
+            .position
+            .as_ref()
+            .map(|v| [v.value[0] as f32, v.value[1] as f32, v.value[2] as f32]);
+        let dst_xyz = c
+            .target
+            .position
+            .as_ref()
+            .map(|v| [v.value[0] as f32, v.value[1] as f32, v.value[2] as f32]);
+        let pts = project_wire_path(
+            scene,
+            c.wire_3d.as_deref(),
+            src_xyz,
+            dst_xyz,
+            ViewPlane::default(),
+        );
+        if !pts.is_empty() {
+            wire_paths.insert(key, pts);
+        }
+    }
+    if let Ok(wp_json) = serde_json::to_vec(&wire_paths) {
+        let _ = std::fs::write(rev_cache.join("wire_paths.json"), wp_json);
+    }
+
     Ok(rev.id)
+}
+
+#[derive(Serialize)]
+struct DeviceEntry {
+    designation: String,
+    part_number: Option<String>,
+    oid: Option<String>,
+    svg_id: Option<String>,
+    pages: Vec<i64>,
 }
 
 pub fn sanitize_slug(raw: &str) -> String {

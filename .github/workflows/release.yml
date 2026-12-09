@@ -8,118 +8,57 @@ permissions:
   contents: write
 
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo install cargo-leptos --locked
+      - run: cargo leptos build --release --locked
+      - run: cargo build -p ecad-cli --release --locked
+      - name: Package Linux bundle
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          mkdir -p out stage/deploy
+          cp target/release/ecad-server stage/
+          cp target/release/ecad stage/
+          cp -r target/site stage/site
+          cp ecad.toml.example stage/
+          cp deploy/ecad-server.service stage/deploy/
+          tar -C stage -czf "out/ecad-view-v${VER}-linux-x86_64.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/*
+
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: apps/desktop/src-tauri
-      - run: npm ci
-      - name: Build Tauri bundles (MSVC → static WebView2 loader)
-        working-directory: apps/desktop/src-tauri
-        run: npx --yes @tauri-apps/cli@latest build
-      - name: Collect artifacts
+      - run: cargo install cargo-leptos --locked
+      - run: cargo leptos build --release --locked
+      - run: cargo build -p ecad-cli --release --locked
+      - name: Package Windows bundle
         shell: bash
         run: |
           VER="${GITHUB_REF_NAME#v}"
-          mkdir -p out
-          # Con toolchain MSVC el exe es autocontenido (loader WebView2 estático)
-          cp "apps/desktop/src-tauri/target/release/covaga-desktop.exe" \
-             "out/Covaga-ECAD-Viewer_${VER}_windows-portable.exe"
-          cp apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe out/ 2>/dev/null || true
-          cp apps/desktop/src-tauri/target/release/bundle/msi/*.msi out/ 2>/dev/null || true
+          mkdir -p out stage/deploy
+          cp target/release/ecad-server.exe stage/
+          cp target/release/ecad.exe stage/
+          cp -r target/site stage/site
+          cp ecad.toml.example stage/
+          cp deploy/install-windows.ps1 stage/deploy/
+          (cd stage && 7z a -tzip "../out/ecad-view-v${VER}-windows-x86_64.zip" .)
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: out/*
 
-  android:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-      - run: npm ci
-      - run: npm run build
-      - name: Generate Android project
-        working-directory: apps/mobile
-        run: |
-          npm install
-          npx cap add android
-          npx cap sync android
-      - name: Apply branded launcher icons
-        run: |
-          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-            cp apps/desktop/src-tauri/icons/android/$d/*.png apps/mobile/android/app/src/main/res/$d/
-          done
-          cp apps/desktop/src-tauri/icons/android/mipmap-anydpi-v26/ic_launcher.xml \
-             apps/mobile/android/app/src/main/res/mipmap-anydpi-v26/
-          cp apps/desktop/src-tauri/icons/android/values/ic_launcher_background.xml \
-             apps/mobile/android/app/src/main/res/values/
-      # Pantalla completa y sin "modo oscuro forzado" del WebView (ver script).
-      - name: Patch Android theme
-        run: node scripts/patch-android-theme.mjs
-      # Solo el APK debug: va firmado con la clave debug y es el único que se
-      # puede instalar por sideload sin keystore propio (el "release" sin firmar
-      # no lo acepta Android).
-      - name: Build APK
-        working-directory: apps/mobile/android
-        run: ./gradlew assembleDebug --no-daemon
-      - name: Collect APK
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          mkdir -p out
-          cp apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk \
-             "out/Covaga-ECAD-Viewer_${VER}_android.apk"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: android
-          path: out/*
-
-  ios-project:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - name: Generate iOS Xcode project
-        working-directory: apps/mobile
-        run: |
-          npm install
-          npx cap add ios
-          npx cap sync ios
-      - name: Apply branded app icon
-        run: |
-          cp apps/desktop/src-tauri/icons/ios/AppIcon-512@2x.png \
-             apps/mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
-      - name: Zip Xcode project
-        run: |
-          VER="${GITHUB_REF_NAME#v}"
-          mkdir -p out
-          (cd apps/mobile && zip -qr "../../out/Covaga-ECAD-Viewer_${VER}_ios-xcode-project.zip" ios)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ios
-          path: out/*
-
   release:
-    needs: [windows, android, ios-project]
+    needs: [linux, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -131,8 +70,8 @@ jobs:
           files: assets/*
           generate_release_notes: true
           body: |
-            Paquetes generados automáticamente desde el tag.
+            Paquetes de **ECAD View v2 (Rust)** generados automáticamente desde el tag.
 
-            - **Windows**: exe portable autocontenido (requiere WebView2, preinstalado en Win 10/11), instalador NSIS y MSI.
-            - **Android**: APK listo para sideload (firma debug; no es de Play Store).
-            - **iOS**: proyecto Xcode generado; compilar y firmar en macOS con Xcode (ver `docs/packaging.md`). Alternativa sin Mac: instalar la PWA desde Safari.
+            - **Linux (`x86_64`)**: `ecad-server`, `ecad`, `site/`, `ecad.toml.example` y unidad `systemd`.
+            - **Windows (`x86_64`)**: `ecad-server.exe`, `ecad.exe`, `site/`, `ecad.toml.example` e instalador de servicio `deploy/install-windows.ps1`.
+            - Ver `docs/v2/instalacion.md` para puesta en marcha y copias de seguridad.

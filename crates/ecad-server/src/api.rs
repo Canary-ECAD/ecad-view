@@ -77,6 +77,8 @@ pub fn router(state: ApiState) -> Router {
         .route("/comments/{id}/resolve", post(resolve_order_comment))
         .route("/orders/{id}/events", get(order_events))
         .route("/orders/{id}/report.pdf", get(order_report_pdf))
+        .route("/orders/{id}/bundle", get(order_bundle))
+        .route("/sync", post(sync_offline))
         .route("/orders/{id}/apply-revision", post(apply_revision_to_order))
         .route("/orders/{id}/plate", get(order_plate))
         .route("/orders/{id}/wire-paths", get(order_wire_paths))
@@ -1462,4 +1464,69 @@ fn render_simple_pdf(lines: &[String]) -> Vec<u8> {
         format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
     );
     out
+}
+
+async fn order_bundle(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, rev) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let project = load_rev_json(&state, rev.id, "project.json")
+        .await
+        .unwrap_or_default();
+    let bom = load_rev_json(&state, rev.id, "bom.json")
+        .await
+        .unwrap_or_else(|| serde_json::json!([]));
+    let mounting = load_rev_json(&state, rev.id, "mounting.json")
+        .await
+        .unwrap_or_else(|| serde_json::json!([]));
+    let devices = load_rev_json(&state, rev.id, "devices.json")
+        .await
+        .unwrap_or_else(|| serde_json::json!([]));
+    let wire_states = state.db.list_wire_states(id).unwrap_or_default();
+    let part_states = state.db.list_part_states(id).unwrap_or_default();
+    let latest_rev = state
+        .db
+        .list_revisions(rev.proyecto_id)
+        .ok()
+        .and_then(|mut r| {
+            r.retain(|x| x.estado == RevisionState::Publicada);
+            r.into_iter().next().map(|x| x.id)
+        });
+    axum::Json(serde_json::json!({
+        "order": order,
+        "revision": rev,
+        "latest_published_revision_id": latest_rev,
+        "project": project,
+        "bom": bom,
+        "mounting": mounting,
+        "devices": devices,
+        "wire_states": wire_states,
+        "part_states": part_states,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct SyncReq {
+    events: Vec<crate::db::SyncEventInput>,
+}
+
+async fn sync_offline(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    auth: AuthUser,
+    axum::Json(req): axum::Json<SyncReq>,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    match state.db.apply_sync_events(auth.user.id, &req.events) {
+        Ok(res) => axum::Json(res).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }

@@ -17,11 +17,11 @@ trabaja sin conexión y sincroniza al volver.
 
 ## Tareas
 
-- [ ] Service worker que sirve la UI y los recursos de las órdenes descargadas.
-- [ ] Almacenamiento local en IndexedDB.
-- [ ] Protocolo de sincronización con identificadores de evento para no duplicar.
-- [ ] Caducidad: avisar si la orden descargada tiene una revisión más nueva.
-- [ ] Probar cortes de red a mitad de sincronización.
+- [x] Service worker que sirve la UI y los recursos de las órdenes descargadas.
+- [x] Almacenamiento local en IndexedDB.
+- [x] Protocolo de sincronización con identificadores de evento para no duplicar.
+- [x] Caducidad: avisar si la orden descargada tiene una revisión más nueva.
+- [x] Probar cortes de red a mitad de sincronización.
 
 ## Criterios de aceptación
 

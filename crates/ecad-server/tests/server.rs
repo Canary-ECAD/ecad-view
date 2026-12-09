@@ -555,3 +555,89 @@ async fn revision_diff_and_migration_preserve_unchanged_work() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn offline_bundle_and_idempotent_sync_20_events() {
+    let dir = temp_dir("offline");
+    let cfg = Config {
+        data_dir: dir.clone(),
+        ..Config::default()
+    };
+    let db = Db::open(&cfg.db_path()).unwrap();
+    let user = db
+        .create_user("pedro", Role::Taller, &hash_password("clave123").unwrap())
+        .unwrap();
+    let office = db
+        .create_user("ana", Role::Oficina, &hash_password("clave123").unwrap())
+        .unwrap();
+    let proj = db.create_project("P-9", "Obra", "ACME", office.id).unwrap();
+    let rev = db
+        .insert_revision(proj.id, "r1.epdz", office.id, "")
+        .unwrap();
+    db.set_revision_state(rev.id, ecad_server::db::RevisionState::Publicada, office.id)
+        .unwrap();
+    let cdir = cfg.cache_dir().join(format!("rev_{}", rev.id));
+    std::fs::create_dir_all(&cdir).unwrap();
+    std::fs::write(cdir.join("project.json"), br#"{"connections":[]}"#).unwrap();
+    let order = db.create_order(rev.id, "A1", office.id).unwrap();
+
+    let app = build_api_app(db.clone(), cfg.clone());
+    let (cookie, csrf) = login(&app, "pedro", "clave123").await;
+
+    // Descargar paquete offline.
+    let bundle_req = Request::builder()
+        .uri(format!("/api/orders/{}/bundle", order.id))
+        .header(header::COOKIE, &cookie)
+        .body(Body::empty())
+        .unwrap();
+    let bundle_resp = app.clone().oneshot(bundle_req).await.unwrap();
+    assert_eq!(bundle_resp.status(), StatusCode::OK);
+    let bundle = body_json(bundle_resp).await;
+    assert_eq!(bundle["order"]["id"], order.id);
+
+    // 20 cambios marcados offline con timestamp original.
+    let events: Vec<Value> = (1..=20)
+        .map(|i| {
+            serde_json::json!({
+                "client_event_id": format!("ev-pedro-{i}"),
+                "orden_id": order.id,
+                "conexion_clave": format!("+A1-K{i}:1->+A1-XD1:{i}"),
+                "extremo": "origen",
+                "estado": "hecho",
+                "cuando": 1_700_000_000 + i,
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({ "events": events }).to_string();
+
+    let sync1 = Request::builder()
+        .method("POST")
+        .uri("/api/sync")
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.clone()))
+        .unwrap();
+    let res1 = body_json(app.clone().oneshot(sync1).await.unwrap()).await;
+    assert_eq!(res1["applied"], 20);
+    assert_eq!(res1["skipped"], 0);
+
+    // Reintento tras corte de red: 0 duplicados.
+    let sync2 = Request::builder()
+        .method("POST")
+        .uri("/api/sync")
+        .header(header::COOKIE, &cookie)
+        .header("x-csrf-token", &csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload))
+        .unwrap();
+    let res2 = body_json(app.clone().oneshot(sync2).await.unwrap()).await;
+    assert_eq!(res2["applied"], 0);
+    assert_eq!(res2["skipped"], 20);
+
+    let states = db.list_wire_states(order.id).unwrap();
+    assert_eq!(states.len(), 20);
+    assert!(states.iter().all(|s| s.usuario_id == user.id));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

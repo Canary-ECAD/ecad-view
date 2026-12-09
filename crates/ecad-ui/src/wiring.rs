@@ -311,6 +311,28 @@ pub fn WiringView() -> impl IntoView {
             .unwrap_or_default()
     };
 
+    let take_offline = move |_| {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let Some(id) = order_id() else { return };
+            leptos::task::spawn_local(async move {
+                match fetch_text(&format!("/api/orders/{id}/bundle")).await {
+                    Ok(bundle) => {
+                        if let Some(w) = web_sys::window()
+                            && let Ok(Some(st)) = w.local_storage()
+                        {
+                            let _ = st.set_item(&format!("ecad_bundle_{id}"), &bundle);
+                        }
+                        status_msg.set(Some("Orden descargada para trabajar sin conexión".into()));
+                    }
+                    Err(e) => status_msg.set(Some(e)),
+                }
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (order_id, status_msg);
+    };
+
     view! {
         <div class="wiring-shell" class:high-contrast=move || high_contrast.get()>
             <div class="wiring-toolbar">
@@ -332,6 +354,7 @@ pub fn WiringView() -> impl IntoView {
                 <button type="button" on:click=move |_| high_contrast.update(|v| *v = !*v)>
                     "Alto contraste"
                 </button>
+                <button type="button" on:click=take_offline>"Llevar sin conexión"</button>
                 <a class="btn-link" href=csv_href download="etiquetas.csv">"Etiquetas CSV"</a>
             </div>
             {move || status_msg.get().map(|s| view! { <p class="status">{s}</p> })}

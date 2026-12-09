@@ -46,6 +46,8 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | `POST` | `/api/comments/{id}/resolve` | `oficina` | Marca un comentario como resuelto. |
 | `GET` | `/api/orders/{id}/events` | Autenticado | Historial de eventos de la orden. |
 | `GET` | `/api/orders/{id}/report.pdf` | Autenticado | Informe de cierre en PDF. |
+| `GET` | `/api/orders/{id}/bundle` | Autenticado | Paquete completo de la orden para trabajar sin conexión. |
+| `POST` | `/api/sync` | Autenticado | Sincronización idempotente de cambios offline (`client_event_id`). |
 | `POST` | `/api/orders/{id}/apply-revision` | `oficina` | Migra una orden a una nueva revisión publicada sin perder trabajo no afectado. |
 | `GET` | `/api/orders/{id}/plate` | Autenticado | SVG frontal 2D de la placa correspondiente a la orden. |
 | `GET` | `/api/orders/{id}/wire-paths` | Autenticado | Recorridos 2D proyectados por clave de conexión. |

@@ -366,6 +366,14 @@ const MIGRATION_3: &str = "
 ALTER TABLE estado_extremo ADD COLUMN necesita_revision INTEGER NOT NULL DEFAULT 0;
 ";
 
+const MIGRATION_4: &str = "
+CREATE TABLE IF NOT EXISTS sync_evento (
+    client_event_id  TEXT PRIMARY KEY,
+    usuario_id       INTEGER NOT NULL REFERENCES usuario(id),
+    aplicado_en      INTEGER NOT NULL
+);
+";
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
@@ -428,6 +436,20 @@ impl Db {
             conn.execute_batch(MIGRATION_3)?;
             conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+                params![now_unix()],
+            )?;
+        }
+        let applied_4: Option<i64> = conn
+            .query_row(
+                "SELECT version FROM schema_migrations WHERE version = 4",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if applied_4.is_none() {
+            conn.execute_batch(MIGRATION_4)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
                 params![now_unix()],
             )?;
         }
@@ -1271,5 +1293,116 @@ impl Db {
             piezas_marcadas: usize::try_from(piezas_marcadas).unwrap_or(0),
             comentarios_abiertos: usize::try_from(comentarios_abiertos).unwrap_or(0),
         })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct SyncEventInput {
+    pub client_event_id: String,
+    pub orden_id: i64,
+    pub conexion_clave: Option<String>,
+    pub extremo: Option<WireEnd>,
+    pub pieza_clave: Option<String>,
+    pub estado: WireState,
+    pub cuando: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncResult {
+    pub applied: usize,
+    pub skipped: usize,
+}
+
+impl Db {
+    /// Aplica una tanda de eventos offline de forma idempotente por
+    /// `client_event_id`, conservando la marca temporal original (`cuando`).
+    pub fn apply_sync_events(
+        &self,
+        usuario_id: i64,
+        events: &[SyncEventInput],
+    ) -> Result<SyncResult> {
+        let now = now_unix();
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let mut applied = 0usize;
+        let mut skipped = 0usize;
+
+        for ev in events {
+            let exists: Option<String> = tx
+                .query_row(
+                    "SELECT client_event_id FROM sync_evento WHERE client_event_id = ?1",
+                    params![ev.client_event_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if exists.is_some() {
+                skipped += 1;
+                continue;
+            }
+            if let (Some(clave), Some(ext)) = (&ev.conexion_clave, ev.extremo) {
+                tx.execute(
+                    "INSERT INTO estado_extremo (orden_id, conexion_clave, extremo, estado, usuario_id, cuando)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(orden_id, conexion_clave, extremo) DO UPDATE SET
+                       estado = excluded.estado,
+                       usuario_id = excluded.usuario_id,
+                       cuando = excluded.cuando",
+                    params![
+                        ev.orden_id,
+                        clave,
+                        ext.as_str(),
+                        ev.estado.as_str(),
+                        usuario_id,
+                        ev.cuando
+                    ],
+                )?;
+                let data = serde_json::json!({
+                    "conexion_clave": clave,
+                    "extremo": ext.as_str(),
+                    "estado": ev.estado.as_str(),
+                    "offline": true,
+                })
+                .to_string();
+                tx.execute(
+                    "INSERT INTO evento (orden_id, usuario_id, tipo, datos_json, cuando)
+                     VALUES (?1, ?2, 'cable.estado', ?3, ?4)",
+                    params![ev.orden_id, usuario_id, data, ev.cuando],
+                )?;
+            } else if let Some(pieza) = &ev.pieza_clave {
+                tx.execute(
+                    "INSERT INTO estado_pieza (orden_id, pieza_clave, estado, usuario_id, cuando)
+                     VALUES (?1, ?2, ?3, ?4, ?5)
+                     ON CONFLICT(orden_id, pieza_clave) DO UPDATE SET
+                       estado = excluded.estado,
+                       usuario_id = excluded.usuario_id,
+                       cuando = excluded.cuando",
+                    params![
+                        ev.orden_id,
+                        pieza,
+                        ev.estado.as_str(),
+                        usuario_id,
+                        ev.cuando
+                    ],
+                )?;
+                let data = serde_json::json!({
+                    "pieza_clave": pieza,
+                    "estado": ev.estado.as_str(),
+                    "offline": true,
+                })
+                .to_string();
+                tx.execute(
+                    "INSERT INTO evento (orden_id, usuario_id, tipo, datos_json, cuando)
+                     VALUES (?1, ?2, 'pieza.estado', ?3, ?4)",
+                    params![ev.orden_id, usuario_id, data, ev.cuando],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO sync_evento (client_event_id, usuario_id, aplicado_en) VALUES (?1, ?2, ?3)",
+                params![ev.client_event_id, usuario_id, now],
+            )?;
+            applied += 1;
+        }
+        tx.commit()?;
+        Ok(SyncResult { applied, skipped })
     }
 }

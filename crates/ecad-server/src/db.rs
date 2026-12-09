@@ -216,6 +216,38 @@ pub struct EventRow {
     pub cuando: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CommentRow {
+    pub id: i64,
+    pub orden_id: i64,
+    pub objeto_clave: String,
+    pub usuario_id: i64,
+    pub texto: String,
+    pub cuando: i64,
+    pub resuelto: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OperatorStats {
+    pub usuario_id: i64,
+    pub nombre: String,
+    pub cambios: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OrderSummary {
+    pub orden_id: i64,
+    pub revision_id: i64,
+    pub espacio_instalacion: String,
+    pub creada_en: i64,
+    pub ultima_actividad: i64,
+    pub tiempo_trabajo_seg: i64,
+    pub extremos_hechos: usize,
+    pub extremos_comprobados: usize,
+    pub piezas_marcadas: usize,
+    pub comentarios_abiertos: usize,
+}
+
 #[derive(Clone)]
 pub struct Db {
     conn: Arc<Mutex<Connection>>,
@@ -1065,5 +1097,179 @@ impl Db {
 
         self.get_order(orden_id)?
             .ok_or_else(|| DbError::Rule("orden no encontrada".into()))
+    }
+
+    pub fn add_comment(
+        &self,
+        orden_id: i64,
+        objeto_clave: &str,
+        usuario_id: i64,
+        texto: &str,
+    ) -> Result<CommentRow> {
+        let cuando = now_unix();
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO comentario (orden_id, objeto_clave, usuario_id, texto, cuando, resuelto)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            params![orden_id, objeto_clave, usuario_id, texto, cuando],
+        )?;
+        let id = conn.last_insert_rowid();
+        drop(conn);
+        self.log_event(
+            Some(orden_id),
+            Some(usuario_id),
+            "comentario.creado",
+            &serde_json::json!({ "comentario_id": id, "objeto_clave": objeto_clave }),
+        )?;
+        Ok(CommentRow {
+            id,
+            orden_id,
+            objeto_clave: objeto_clave.to_owned(),
+            usuario_id,
+            texto: texto.to_owned(),
+            cuando,
+            resuelto: false,
+        })
+    }
+
+    pub fn resolve_comment(&self, comment_id: i64, usuario_id: i64) -> Result<()> {
+        let conn = self.lock();
+        let orden_id: Option<i64> = conn
+            .query_row(
+                "SELECT orden_id FROM comentario WHERE id = ?1",
+                params![comment_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(orden_id) = orden_id else {
+            return Err(DbError::Rule("comentario no encontrado".into()));
+        };
+        conn.execute(
+            "UPDATE comentario SET resuelto = 1 WHERE id = ?1",
+            params![comment_id],
+        )?;
+        drop(conn);
+        self.log_event(
+            Some(orden_id),
+            Some(usuario_id),
+            "comentario.resuelto",
+            &serde_json::json!({ "comentario_id": comment_id }),
+        )?;
+        Ok(())
+    }
+
+    pub fn list_comments(&self, orden_id: i64) -> Result<Vec<CommentRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, orden_id, objeto_clave, usuario_id, texto, cuando, resuelto
+             FROM comentario WHERE orden_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![orden_id], |r| {
+            Ok(CommentRow {
+                id: r.get(0)?,
+                orden_id: r.get(1)?,
+                objeto_clave: r.get(2)?,
+                usuario_id: r.get(3)?,
+                texto: r.get(4)?,
+                cuando: r.get(5)?,
+                resuelto: r.get::<_, i64>(6)? != 0,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn list_order_events(&self, orden_id: i64, limit: usize) -> Result<Vec<EventRow>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, orden_id, usuario_id, tipo, datos_json, cuando
+             FROM evento WHERE orden_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![orden_id, i64::try_from(limit).unwrap_or(200)],
+            |r| {
+                Ok(EventRow {
+                    id: r.get(0)?,
+                    orden_id: r.get(1)?,
+                    usuario_id: r.get(2)?,
+                    tipo: r.get(3)?,
+                    datos_json: r.get(4)?,
+                    cuando: r.get(5)?,
+                })
+            },
+        )?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn order_operator_stats(&self, orden_id: i64) -> Result<Vec<OperatorStats>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT u.id, u.nombre, COUNT(e.id)
+             FROM evento e
+             JOIN usuario u ON u.id = e.usuario_id
+             WHERE e.orden_id = ?1
+             GROUP BY u.id, u.nombre
+             ORDER BY COUNT(e.id) DESC",
+        )?;
+        let rows = stmt.query_map(params![orden_id], |r| {
+            Ok(OperatorStats {
+                usuario_id: r.get(0)?,
+                nombre: r.get(1)?,
+                cambios: usize::try_from(r.get::<_, i64>(2)?).unwrap_or(0),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn order_summary(&self, order: &OrderRow) -> Result<OrderSummary> {
+        let conn = self.lock();
+        let extremos_hechos: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM estado_extremo WHERE orden_id = ?1 AND estado IN ('hecho', 'comprobado')",
+            params![order.id],
+            |r| r.get(0),
+        )?;
+        let extremos_comprobados: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM estado_extremo WHERE orden_id = ?1 AND estado = 'comprobado'",
+            params![order.id],
+            |r| r.get(0),
+        )?;
+        let piezas_marcadas: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM estado_pieza WHERE orden_id = ?1 AND estado IN ('hecho', 'comprobado')",
+            params![order.id],
+            |r| r.get(0),
+        )?;
+        let comentarios_abiertos: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM comentario WHERE orden_id = ?1 AND resuelto = 0",
+            params![order.id],
+            |r| r.get(0),
+        )?;
+        let mut stmt =
+            conn.prepare("SELECT cuando FROM evento WHERE orden_id = ?1 ORDER BY cuando ASC")?;
+        let times: Vec<i64> = stmt
+            .query_map(params![order.id], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let ultima_actividad = times.last().copied().unwrap_or(order.creada_en);
+        // Tiempo de trabajo: suma intervalos entre eventos de la misma sesión (<= 15 min).
+        let mut tiempo_trabajo_seg = 0i64;
+        for w in times.windows(2) {
+            let gap = w[1] - w[0];
+            if gap > 0 && gap <= 900 {
+                tiempo_trabajo_seg += gap;
+            }
+        }
+        Ok(OrderSummary {
+            orden_id: order.id,
+            revision_id: order.revision_id,
+            espacio_instalacion: order.espacio_instalacion.clone(),
+            creada_en: order.creada_en,
+            ultima_actividad,
+            tiempo_trabajo_seg,
+            extremos_hechos: usize::try_from(extremos_hechos).unwrap_or(0),
+            extremos_comprobados: usize::try_from(extremos_comprobados).unwrap_or(0),
+            piezas_marcadas: usize::try_from(piezas_marcadas).unwrap_or(0),
+            comentarios_abiertos: usize::try_from(comentarios_abiertos).unwrap_or(0),
+        })
     }
 }

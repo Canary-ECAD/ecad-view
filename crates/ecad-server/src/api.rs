@@ -67,7 +67,16 @@ pub fn router(state: ApiState) -> Router {
         .route("/revisions/{id}/assets/{name}", get(revision_asset))
         .route("/revisions/{id}/plates/{space}", get(revision_plate))
         .route("/orders", get(list_orders).post(create_order))
+        .route("/orders/progress", get(orders_progress))
         .route("/orders/{id}", get(get_order))
+        .route("/orders/{id}/progress", get(order_progress))
+        .route(
+            "/orders/{id}/comments",
+            get(list_order_comments).post(add_order_comment),
+        )
+        .route("/comments/{id}/resolve", post(resolve_order_comment))
+        .route("/orders/{id}/events", get(order_events))
+        .route("/orders/{id}/report.pdf", get(order_report_pdf))
         .route("/orders/{id}/apply-revision", post(apply_revision_to_order))
         .route("/orders/{id}/plate", get(order_plate))
         .route("/orders/{id}/wire-paths", get(order_wire_paths))
@@ -1210,4 +1219,247 @@ fn content_type(name: &str) -> Option<&'static str> {
         "bmp" => "image/bmp",
         _ => return None,
     })
+}
+
+async fn orders_progress(State(state): State<ApiState>, auth: AuthUser) -> Response {
+    let orders = match state.db.list_orders(auth.user.rol.can_manage_projects()) {
+        Ok(o) => o,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let mut summaries = Vec::with_capacity(orders.len());
+    for o in &orders {
+        if let Ok(s) = state.db.order_summary(o) {
+            summaries.push(s);
+        }
+    }
+    axum::Json(summaries).into_response()
+}
+
+async fn order_progress(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let summary = match state.db.order_summary(&order) {
+        Ok(s) => s,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let operators = state.db.order_operator_stats(id).unwrap_or_default();
+    axum::Json(serde_json::json!({
+        "summary": summary,
+        "operators": operators,
+    }))
+    .into_response()
+}
+
+async fn list_order_comments(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    if let Err((s, m)) = authorize_order(&state, &auth, id).await {
+        return json_err(s, m);
+    }
+    match state.db.list_comments(id) {
+        Ok(rows) => axum::Json(rows).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct AddCommentReq {
+    objeto_clave: String,
+    texto: String,
+}
+
+async fn add_order_comment(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+    axum::Json(req): axum::Json<AddCommentReq>,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    if let Err((s, m)) = authorize_order(&state, &auth, id).await {
+        return json_err(s, m);
+    }
+    if req.texto.trim().is_empty() {
+        return json_err(
+            StatusCode::BAD_REQUEST,
+            "el comentario no puede estar vacío",
+        );
+    }
+    match state
+        .db
+        .add_comment(id, &req.objeto_clave, auth.user.id, &req.texto)
+    {
+        Ok(c) => (StatusCode::CREATED, axum::Json(c)).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn resolve_order_comment(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    OfficeUser(auth): OfficeUser,
+    UrlPath(comment_id): UrlPath<i64>,
+) -> Response {
+    if let Err((s, m)) = check_csrf(&headers, &auth) {
+        return json_err(s, m);
+    }
+    match state.db.resolve_comment(comment_id, auth.user.id) {
+        Ok(()) => axum::Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::NOT_FOUND, e.to_string()),
+    }
+}
+
+async fn order_events(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    if let Err((s, m)) = authorize_order(&state, &auth, id).await {
+        return json_err(s, m);
+    }
+    match state.db.list_order_events(id, 200) {
+        Ok(rows) => axum::Json(rows).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn order_report_pdf(
+    State(state): State<ApiState>,
+    auth: AuthUser,
+    UrlPath(id): UrlPath<i64>,
+) -> Response {
+    let (order, _) = match authorize_order(&state, &auth, id).await {
+        Ok(v) => v,
+        Err((s, m)) => return json_err(s, m),
+    };
+    let summary = match state.db.order_summary(&order) {
+        Ok(s) => s,
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let ops = state.db.order_operator_stats(id).unwrap_or_default();
+    let events = state.db.list_order_events(id, 30).unwrap_or_default();
+
+    let mut lines = vec![
+        format!(
+            "ECAD View - Informe de cierre Orden #{} ({})",
+            order.id, order.espacio_instalacion
+        ),
+        format!(
+            "Revision: {} | Extremos hechos: {} | Comprobados: {} | Piezas: {}",
+            order.revision_id,
+            summary.extremos_hechos,
+            summary.extremos_comprobados,
+            summary.piezas_marcadas
+        ),
+        format!(
+            "Comentarios abiertos: {} | Tiempo activo: {} s",
+            summary.comentarios_abiertos, summary.tiempo_trabajo_seg
+        ),
+        "Operarios:".to_owned(),
+    ];
+    for op in ops {
+        lines.push(format!(
+            "  - {} (id {}): {} eventos",
+            op.nombre, op.usuario_id, op.cambios
+        ));
+    }
+    lines.push("Ultimos eventos (usuario, hora unix, tipo):".to_owned());
+    for ev in events {
+        lines.push(format!(
+            "  - u={} t={} {}",
+            ev.usuario_id.map_or_else(|| "-".into(), |u| u.to_string()),
+            ev.cuando,
+            ev.tipo
+        ));
+    }
+
+    let pdf = render_simple_pdf(&lines);
+    let disp = format!("attachment; filename=\"informe-orden-{}.pdf\"", order.id);
+    (
+        [
+            (CONTENT_TYPE, "application/pdf".to_owned()),
+            (CONTENT_DISPOSITION, disp),
+        ],
+        pdf,
+    )
+        .into_response()
+}
+
+/// Genera un PDF 1.4 válido de una página con texto Helvetica.
+fn render_simple_pdf(lines: &[String]) -> Vec<u8> {
+    use std::fmt::Write;
+    let mut stream = String::from("BT\n/F1 10 Tf\n50 760 Td\n14 TL\n");
+    for line in lines.iter().take(48) {
+        let safe = line
+            .chars()
+            .map(|c| if c.is_ascii() { c } else { '?' })
+            .collect::<String>()
+            .replace('\\', "\\\\")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        let _ = writeln!(stream, "({safe}) Tj T*");
+    }
+    stream.push_str("ET\n");
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    let push_obj = |buf: &mut Vec<u8>, offs: &mut Vec<usize>, n: usize, body: &[u8]| {
+        offs.push(buf.len());
+        buf.extend_from_slice(format!("{n} 0 obj\n").as_bytes());
+        buf.extend_from_slice(body);
+        buf.extend_from_slice(b"\nendobj\n");
+    };
+    push_obj(
+        &mut out,
+        &mut offsets,
+        1,
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+    );
+    push_obj(
+        &mut out,
+        &mut offsets,
+        2,
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    );
+    push_obj(
+        &mut out,
+        &mut offsets,
+        3,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    );
+    push_obj(
+        &mut out,
+        &mut offsets,
+        4,
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    );
+    let cbody = format!(
+        "<< /Length {} >>\nstream\n{}endstream",
+        stream.len(),
+        stream
+    );
+    push_obj(&mut out, &mut offsets, 5, cbody.as_bytes());
+
+    let xref = out.len();
+    out.extend_from_slice(
+        format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len() + 1).as_bytes(),
+    );
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+    );
+    out
 }

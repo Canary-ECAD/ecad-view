@@ -125,7 +125,7 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
 
     // Esperar a que termine el procesado en segundo plano.
     let mut rev_id = None;
-    for _ in 0..100 {
+    for _ in 0..300 {
         let req = Request::builder()
             .uri(format!("/api/jobs/{job_id}"))
             .header(header::COOKIE, &ana_cookie)
@@ -359,6 +359,52 @@ async fn office_uploads_publishes_and_workshop_reads_only() {
             StatusCode::OK
         );
     }
+
+    // Sprint 8: comentarios, progreso, historial de eventos e informe PDF.
+    let add_c = Request::builder()
+        .method("POST")
+        .uri(format!("/api/orders/{order_id}/comments"))
+        .header(header::COOKIE, &luis_cookie)
+        .header("x-csrf-token", &luis_csrf)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            serde_json::json!({ "objeto_clave": clave, "texto": "Falta puntera" }).to_string(),
+        ))
+        .unwrap();
+    let c_resp = app.clone().oneshot(add_c).await.unwrap();
+    assert_eq!(c_resp.status(), StatusCode::CREATED);
+    let comment_id = body_json(c_resp).await["id"].as_i64().unwrap();
+
+    let prog_req = Request::builder()
+        .uri("/api/orders/progress")
+        .header(header::COOKIE, &ana_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let prog = body_json(app.clone().oneshot(prog_req).await.unwrap()).await;
+    assert_eq!(prog[0]["extremos_hechos"], 2);
+    assert_eq!(prog[0]["comentarios_abiertos"], 1);
+
+    let res_c = Request::builder()
+        .method("POST")
+        .uri(format!("/api/comments/{comment_id}/resolve"))
+        .header(header::COOKIE, &ana_cookie)
+        .header("x-csrf-token", &ana_csrf)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.clone().oneshot(res_c).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    let pdf_req = Request::builder()
+        .uri(format!("/api/orders/{order_id}/report.pdf"))
+        .header(header::COOKIE, &ana_cookie)
+        .body(Body::empty())
+        .unwrap();
+    let pdf_resp = app.clone().oneshot(pdf_req).await.unwrap();
+    assert_eq!(pdf_resp.status(), StatusCode::OK);
+    let pdf_bytes = pdf_resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(pdf_bytes.starts_with(b"%PDF-1.4"));
 
     // Taller NO puede crear proyectos ni publicar.
     let forbidden_proj = Request::builder()

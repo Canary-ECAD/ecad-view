@@ -18,11 +18,11 @@ cada orden sin preguntar a nadie.
 
 ## Tareas
 
-- [ ] Consultas de agregación sobre estados y eventos.
-- [ ] Cálculo de tiempo de trabajo a partir de los eventos (sesiones activas).
-- [ ] Componentes de gráfico simples (barras de avance; sin tartas).
-- [ ] Comentarios con notificación a oficina.
-- [ ] Generación del informe PDF en el servidor.
+- [x] Consultas de agregación sobre estados y eventos.
+- [x] Cálculo de tiempo de trabajo a partir de los eventos (sesiones activas).
+- [x] Componentes de gráfico simples (barras de avance; sin tartas).
+- [x] Comentarios con notificación a oficina.
+- [x] Generación del informe PDF en el servidor.
 
 ## Criterios de aceptación
 

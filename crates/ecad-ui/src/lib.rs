@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 mod montaje;
 mod office;
+mod seguimiento;
 mod viewer;
 mod wiring;
 
@@ -19,6 +20,7 @@ pub mod store;
 
 pub use montaje::MontajeView;
 pub use office::{LoginView, OfficeView};
+pub use seguimiento::SeguimientoView;
 pub use viewer::PageViewer;
 pub use wiring::{OrdersView, WiringView};
 
@@ -83,6 +85,7 @@ pub fn App() -> impl IntoView {
                     <nav class="topnav">
                         <A href="/pagina/1">"Esquemas"</A>
                         <A href="/ordenes">"Órdenes"</A>
+                        <A href="/seguimiento">"Seguimiento"</A>
                         <A href="/oficina">"Oficina"</A>
                         <A href="/login">"Acceso"</A>
                     </nav>
@@ -101,6 +104,7 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("/ordenes") view=OrdersView />
                         <Route path=path!("/orden/:id") view=WiringView />
                         <Route path=path!("/orden/:id/montaje") view=MontajeView />
+                        <Route path=path!("/seguimiento") view=SeguimientoView />
                         <Route path=path!("/oficina") view=OfficeView />
                         <Route path=path!("/login") view=LoginView />
                     </Routes>

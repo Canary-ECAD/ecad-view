@@ -38,8 +38,14 @@ estado (`POST`, `PUT`, `PATCH`, `DELETE`, salvo `/api/login`) exigen la cabecera
 | Método | Ruta | Rol mínimo | Descripción |
 | --- | --- | --- | --- |
 | `GET` | `/api/orders` | Autenticado | Lista órdenes de fabricación (`taller` solo ve las de revisiones publicadas). |
+| `GET` | `/api/orders/progress` | Autenticado | Resumen de avance, comentarios abiertos y tiempo activo por orden. |
 | `POST` | `/api/orders` | `oficina` | Crea orden (`{"revision_id","espacio_instalacion"}`) sobre una revisión publicada. |
 | `GET` | `/api/orders/{id}` | Autenticado | Detalle de una orden. |
+| `GET` | `/api/orders/{id}/progress` | Autenticado | Avance detallado y estadísticas por operario. |
+| `GET` / `POST` | `/api/orders/{id}/comments` | Autenticado | Lista o crea comentarios en la orden. |
+| `POST` | `/api/comments/{id}/resolve` | `oficina` | Marca un comentario como resuelto. |
+| `GET` | `/api/orders/{id}/events` | Autenticado | Historial de eventos de la orden. |
+| `GET` | `/api/orders/{id}/report.pdf` | Autenticado | Informe de cierre en PDF. |
 | `POST` | `/api/orders/{id}/apply-revision` | `oficina` | Migra una orden a una nueva revisión publicada sin perder trabajo no afectado. |
 | `GET` | `/api/orders/{id}/plate` | Autenticado | SVG frontal 2D de la placa correspondiente a la orden. |
 | `GET` | `/api/orders/{id}/wire-paths` | Autenticado | Recorridos 2D proyectados por clave de conexión. |

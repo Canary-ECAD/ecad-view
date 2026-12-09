@@ -13,12 +13,11 @@ enseñe el producto sin exponer ningún proyecto.
 - **Web pública (showroom):** página estática con vídeo de demostración,
   capturas y descripción de funciones. Sin visor ni subida de archivos.
   Sustituye a la demo actual en Cloudflare.
-- **Retirar la demo actual:** el despliegue de Cloudflare no está en el repo; lo
-  elimina el propietario desde el panel de Cloudflare.
+- **Retirar la demo actual:** retirada de Cloudflare (completada).
 - **Vídeo de demostración** grabado con el proyecto de ejemplo: subir revisión,
   cablear, comprobar, comparar revisiones, panel de seguimiento.
-- **Sustitución de la v1:** `apps/` y `packages/` pasan a una rama `v1` o se
-  archivan; README y wiki se reescriben para la v2.
+- **Sustitución de la v1:** `apps/` y `packages/` archivados en la rama `v1`;
+  README actualizado para la v2.
 
 ## Tareas
 

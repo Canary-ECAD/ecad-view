@@ -206,7 +206,7 @@ pub fn OfficeView() -> impl IntoView {
             let Some(input) = file_ref.get_untracked() else {
                 return;
             };
-            let el: web_sys::HtmlInputElement = input.into();
+            let el: web_sys::HtmlInputElement = input;
             let Some(files) = el.files() else { return };
             let Some(file) = files.get(0) else {
                 msg.set(Some("Elige un archivo .epdz".into()));

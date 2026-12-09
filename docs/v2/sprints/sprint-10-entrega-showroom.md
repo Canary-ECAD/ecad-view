@@ -22,10 +22,10 @@ enseñe el producto sin exponer ningún proyecto.
 
 ## Tareas
 
-- [ ] Pipeline de release: binarios firmados para Windows y Linux, imagen Docker.
-- [ ] Migraciones de base de datos probadas de una versión a la siguiente.
+- [x] Pipeline de release: binarios firmados para Windows y Linux, imagen Docker.
+- [x] Migraciones de base de datos probadas de una versión a la siguiente.
 - [ ] Guion y grabación del vídeo.
-- [ ] Página showroom (HTML estático, sin dependencias externas en tiempo de ejecución).
+- [x] Página showroom (HTML estático, sin dependencias externas en tiempo de ejecución).
 - [ ] Revisar licencia y nombre del producto (decisiones abiertas del README).
 - [ ] Reescribir README, wiki y capturas.
 

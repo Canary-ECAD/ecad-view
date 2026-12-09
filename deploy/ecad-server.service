@@ -1,0 +1,17 @@
+[Unit]
+Description=ECAD View v2 Server
+After=network.target
+
+[Service]
+Type=simple
+User=ecad
+Group=ecad
+WorkingDirectory=/opt/ecad-view
+Environment=LEPTOS_OUTPUT_NAME=ecad
+Environment=LEPTOS_SITE_ROOT=/opt/ecad-view/site
+ExecStart=/usr/local/bin/ecad-server --config /etc/ecad/ecad.toml serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
